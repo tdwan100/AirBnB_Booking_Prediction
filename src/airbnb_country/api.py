@@ -10,11 +10,14 @@ from typing import Annotated
 
 import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
 from airbnb_country.predict import ArtifactPredictor
 
 DEFAULT_ARTIFACT_DIR = Path("artifacts/final")
+STATIC_DIR = Path(__file__).parent / "static"
 
 
 class PredictionRequest(BaseModel):
@@ -84,6 +87,7 @@ def create_app(
         ),
         lifespan=lifespan,
     )
+    application.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
     @application.get("/api/health", response_model=HealthResponse)
     def health(
@@ -115,12 +119,9 @@ def create_app(
             ) from error
         return PredictionResponse.model_validate(record)
 
-    @application.get("/")
-    def service_index() -> dict[str, str]:
-        return {
-            "service": "Airbnb First-Booking Country API",
-            "documentation": "/docs",
-        }
+    @application.get("/", response_class=FileResponse)
+    def service_index() -> FileResponse:
+        return FileResponse(STATIC_DIR / "index.html")
 
     return application
 
@@ -139,4 +140,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-
