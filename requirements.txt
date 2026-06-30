@@ -1,0 +1,4 @@
+# Runtime and verification dependencies. Install with:
+# python -m pip install -r requirements.txt
+-e .[dev]
+

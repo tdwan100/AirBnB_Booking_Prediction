@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "airbnb-country"
+version = "0.1.0"
+description = "Predict a new Airbnb user's first booking destination"
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "catboost>=1.2.8,<2",
+    "duckdb>=1.2,<2",
+    "fastapi>=0.115,<1",
+    "matplotlib>=3.9,<4",
+    "pandas>=2.2,<3",
+    "pyarrow>=18,<22",
+    "scikit-learn>=1.6,<2",
+    "uvicorn[standard]>=0.34,<1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "httpx>=0.28,<1",
+    "pytest>=8.3,<9",
+    "pytest-cov>=6,<7",
+    "ruff>=0.9,<1",
+]
+
+[project.scripts]
+airbnb-eda = "airbnb_country.eda:main"
+airbnb-train = "airbnb_country.train:main"
+airbnb-predict = "airbnb_country.predict:main"
+airbnb-api = "airbnb_country.api:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+airbnb_country = ["static/*"]
+
+[tool.pytest.ini_options]
+addopts = "-ra"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+

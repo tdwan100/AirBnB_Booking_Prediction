@@ -1,0 +1,31 @@
+# Local Python environments and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Build and packaging output
+build/
+dist/
+*.egg-info/
+
+# Editor and OS files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Supplied raw data is intentionally not versioned
+data/*.csv
+data/*.csv.gz
+
+# Generated development runs; the reviewed final bundle is explicitly tracked
+artifacts/*
+!artifacts/final/
+!artifacts/final/**
+reports/generated/
+
