@@ -137,6 +137,34 @@ def _class_plots(metrics: dict[str, Any], destination: Path) -> pd.DataFrame:
     return per_class
 
 
+def _booking_plot(metrics: dict[str, Any], destination: Path) -> pd.DataFrame:
+    rows = pd.DataFrame.from_dict(metrics, orient="index").rename_axis("model").reset_index()
+    measures = ["roc_auc", "average_precision", "accuracy_at_0_5"]
+    positions = np.arange(len(measures))
+    width = 0.36
+    figure, axis = plt.subplots(figsize=(8, 4.8))
+    for offset, (_, row) in zip((-width / 2, width / 2), rows.iterrows(), strict=True):
+        axis.bar(
+            positions + offset,
+            [row[measure] for measure in measures],
+            width,
+            label=row["model"],
+        )
+    axis.set(
+        title="June booking-propensity holdout",
+        ylabel="Score",
+        ylim=(0, 1),
+        xticks=positions,
+        xticklabels=["ROC-AUC", "Average precision", "Accuracy @ 0.5"],
+    )
+    axis.legend(frameon=False)
+    axis.grid(axis="y", alpha=0.25)
+    figure.tight_layout()
+    figure.savefig(destination / "booking_holdout.png", dpi=160)
+    plt.close(figure)
+    return rows
+
+
 def generate_report_assets(metrics_path: str | Path, output_dir: str | Path) -> None:
     """Persist tabular and visual evidence from a metrics artifact."""
 
@@ -150,6 +178,8 @@ def generate_report_assets(metrics_path: str | Path, output_dir: str | Path) -> 
     holdout.to_csv(destination / "holdout_table.csv", index=False)
     per_class = _class_plots(metrics["selected_holdout_metrics"], destination)
     per_class.to_csv(destination / "per_class_metrics.csv", index=False)
+    booking = _booking_plot(metrics["booking_holdout"], destination)
+    booking.to_csv(destination / "booking_holdout.csv", index=False)
     _experiment_plot(experiments, destination)
     _holdout_plot(holdout, destination)
 
@@ -169,4 +199,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

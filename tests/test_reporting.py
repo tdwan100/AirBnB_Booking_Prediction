@@ -16,3 +16,5 @@ def test_reporting_generates_tables_and_plots(artifact_dir: Path, tmp_path: Path
     assert (tmp_path / "holdout_comparison.png").stat().st_size > 0
     assert (tmp_path / "confusion_matrix.png").stat().st_size > 0
     assert (tmp_path / "per_class_recall.png").stat().st_size > 0
+    assert (tmp_path / "booking_holdout.csv").is_file()
+    assert (tmp_path / "booking_holdout.png").stat().st_size > 0

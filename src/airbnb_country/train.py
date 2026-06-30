@@ -61,9 +61,10 @@ def main() -> None:
             {
                 "artifact": str(args.output),
                 "model_version": metadata["model_version"],
-                "selected_model": result.selected_name,
-                "tuning": compact_metrics(result.selected_tune_metrics),
-                "holdout": compact_metrics(result.selected_holdout_metrics),
+                "selected_country_model": result.selected_name,
+                "country_tuning": compact_metrics(result.selected_tune_metrics),
+                "country_holdout": compact_metrics(result.selected_holdout_metrics),
+                "booking_holdout": result.booking_holdout_metrics,
                 "runtime_seconds": round(runtime, 3),
             },
             indent=2,
