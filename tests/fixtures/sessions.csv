@@ -1,0 +1,11 @@
+user_id,action,action_type,action_detail,device_type,secs_elapsed
+train_1,lookup,,,Mac Desktop,12
+train_1,search_results,click,view_search_results,Mac Desktop,35
+train_2,show,view,p3,Windows Desktop,50
+train_2,book,submit,confirm_email,Windows Desktop,120
+tune_1,search_results,click,view_search_results,iPhone,15
+tune_1,search_results,click,view_search_results,iPhone,
+tune_2,show,view,p3,Android Phone,200
+test_1,book,submit,confirm_email,Windows Desktop,80
+test_3,lookup,,,Mac Desktop,5
+,lookup,,,Mac Desktop,10
