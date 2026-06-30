@@ -53,3 +53,34 @@ def test_load_sessions_rejects_negative_elapsed(tmp_path: Path) -> None:
 
     with pytest.raises(DataValidationError, match="negative secs_elapsed"):
         load_sessions(path)
+
+
+def test_load_users_rejects_malformed_dates(tmp_path: Path) -> None:
+    users = pd.read_csv(FIXTURES / "users.csv")
+    users.loc[0, "date_account_created"] = "not-a-date"
+    path = tmp_path / "malformed_date.csv"
+    users.to_csv(path, index=False)
+
+    with pytest.raises(DataValidationError, match="invalid date_account_created"):
+        load_users(path)
+
+
+def test_load_users_rejects_unknown_target(tmp_path: Path) -> None:
+    users = pd.read_csv(FIXTURES / "users.csv")
+    users.loc[0, "country_destination"] = "MARS"
+    path = tmp_path / "unknown_target.csv"
+    users.to_csv(path, index=False)
+
+    with pytest.raises(DataValidationError, match="unsupported target labels"):
+        load_users(path)
+
+
+def test_load_sessions_rejects_malformed_elapsed(tmp_path: Path) -> None:
+    sessions = pd.read_csv(FIXTURES / "sessions.csv")
+    sessions["secs_elapsed"] = sessions["secs_elapsed"].astype("object")
+    sessions.loc[0, "secs_elapsed"] = "a while"
+    path = tmp_path / "malformed_elapsed.csv"
+    sessions.to_csv(path, index=False)
+
+    with pytest.raises(DataValidationError, match="invalid secs_elapsed"):
+        load_sessions(path)

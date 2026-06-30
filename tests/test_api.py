@@ -33,6 +33,7 @@ def test_prediction_contract(artifact_dir: Path) -> None:
     assert payload["predicted_country"] == payload["ranking"][0]["country"]
     assert len(payload["ranking"]) == 3
     assert payload["model_version"] == predictor.model_version
+    assert payload == predictor.predict_records(["test_1"])[0]
 
 
 def test_prediction_returns_404_for_unknown_user(artifact_dir: Path) -> None:

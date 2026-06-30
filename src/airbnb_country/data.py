@@ -115,7 +115,11 @@ def load_users(path: str | Path, *, require_target: bool = True) -> pd.DataFrame
     )
 
     first_booking_raw = frame["date_first_booking"].copy()
-    frame["date_first_booking"] = pd.to_datetime(first_booking_raw, format="%Y-%m-%d", errors="coerce")
+    frame["date_first_booking"] = pd.to_datetime(
+        first_booking_raw,
+        format="%Y-%m-%d",
+        errors="coerce",
+    )
     invalid_booking = first_booking_raw.notna() & frame["date_first_booking"].isna()
     if invalid_booking.any():
         examples = first_booking_raw.loc[invalid_booking].head(3).tolist()
@@ -173,4 +177,3 @@ def load_sessions(path: str | Path) -> pd.DataFrame:
         raise DataValidationError(f"{source} contains negative secs_elapsed values")
 
     return frame
-

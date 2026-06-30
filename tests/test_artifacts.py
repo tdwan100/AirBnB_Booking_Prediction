@@ -1,9 +1,12 @@
+import json
+import shutil
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
 from airbnb_country.artifacts import load_artifact
+from airbnb_country.data import DataValidationError
 from airbnb_country.predict import ArtifactPredictor
 
 
@@ -51,3 +54,15 @@ def test_persisted_lookup_preserves_all_ids(artifact_dir: Path) -> None:
         "test_2",
         "test_3",
     }
+
+
+def test_artifact_rejects_incompatible_schema(artifact_dir: Path, tmp_path: Path) -> None:
+    incompatible = tmp_path / "incompatible"
+    shutil.copytree(artifact_dir, incompatible)
+    metadata_path = incompatible / "metadata.json"
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata["schema_version"] = 999
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+
+    with pytest.raises(DataValidationError, match="Unsupported artifact schema version"):
+        load_artifact(incompatible)

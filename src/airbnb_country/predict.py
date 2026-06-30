@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterable
 from pathlib import Path
 from threading import Lock
-from typing import Any, Iterable
+from typing import Any
 
 import numpy as np
 import pandas as pd

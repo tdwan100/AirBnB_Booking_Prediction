@@ -7,8 +7,8 @@ import json
 from pathlib import Path
 from time import perf_counter
 
-from airbnb_country.evaluation import compact_metrics
 from airbnb_country.artifacts import save_training_result
+from airbnb_country.evaluation import compact_metrics
 from airbnb_country.modeling import TrainingConfig, run_training
 
 
@@ -69,4 +69,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

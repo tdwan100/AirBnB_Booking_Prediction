@@ -218,7 +218,11 @@ def _fit_candidate_without_eval(
     return model
 
 
-def _predict_candidate(model: Any, family: str, features: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+def _predict_candidate(
+    model: Any,
+    family: str,
+    features: pd.DataFrame,
+) -> tuple[np.ndarray, np.ndarray]:
     if family == "frequency":
         probabilities = model.predict_proba(len(features))
     else:
