@@ -4,12 +4,20 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
 import duckdb
-import matplotlib
 import pandas as pd
+
+os.environ.setdefault(
+    "MPLCONFIGDIR",
+    str(Path(tempfile.gettempdir()) / "airbnb-country-matplotlib"),
+)
+
+import matplotlib  # noqa: E402
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
@@ -267,4 +275,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

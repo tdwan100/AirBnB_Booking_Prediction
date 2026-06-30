@@ -1,0 +1,22 @@
+{
+  "inputs": {
+    "sessions": {
+      "path": "data\\sessions.csv",
+      "sha256": "63d4a31cd7202468b120b6e88df4389f4e0bc0188a4ea683fcae50f7addc0f27"
+    },
+    "users": {
+      "path": "data\\train_users.csv",
+      "sha256": "1d57dabe8b06534e51f86520ce6a66b6f67cce1704fb77a3fcfb596124858818"
+    }
+  },
+  "total_runtime_seconds": 915.01,
+  "training": {
+    "early_stopping_rounds": 10,
+    "include_ablations": true,
+    "include_linear": true,
+    "max_iterations": 50,
+    "random_seed": 42,
+    "top_k_categories": 25,
+    "trial_limit": 6
+  }
+}

@@ -1,0 +1,100 @@
+{
+  "sessions": {
+    "events": 10567737,
+    "labeled_user_coverage": 0.345817,
+    "matched_labeled_users": 73815,
+    "max_elapsed_seconds": 1799977.0,
+    "mean_elapsed_seconds": 19405.811,
+    "min_elapsed_seconds": 0.0,
+    "null_elapsed_events": 136031,
+    "null_user_events": 34496,
+    "unique_action_details": 155,
+    "unique_action_types": 10,
+    "unique_actions": 359,
+    "unique_devices": 14,
+    "unique_session_users": 135483,
+    "unmatched_session_users": 61668
+  },
+  "users": {
+    "age": {
+      "above_100": 2345,
+      "below_18": 158,
+      "birth_year_like_1900_to_2014": 779,
+      "missing": 87990,
+      "present": 125461
+    },
+    "columns": 16,
+    "created_max": "2014-06-30",
+    "created_min": "2010-01-01",
+    "duplicate_users": 0,
+    "leakage_check": {
+      "date_first_booking_missing_by_target": {
+        "AU": {
+          "missing": 0,
+          "present": 539
+        },
+        "CA": {
+          "missing": 0,
+          "present": 1428
+        },
+        "DE": {
+          "missing": 0,
+          "present": 1061
+        },
+        "ES": {
+          "missing": 0,
+          "present": 2249
+        },
+        "FR": {
+          "missing": 0,
+          "present": 5023
+        },
+        "GB": {
+          "missing": 0,
+          "present": 2324
+        },
+        "IT": {
+          "missing": 0,
+          "present": 2835
+        },
+        "NDF": {
+          "missing": 124543,
+          "present": 0
+        },
+        "NL": {
+          "missing": 0,
+          "present": 762
+        },
+        "PT": {
+          "missing": 0,
+          "present": 217
+        },
+        "US": {
+          "missing": 0,
+          "present": 62376
+        },
+        "other": {
+          "missing": 0,
+          "present": 10094
+        }
+      }
+    },
+    "rows": 213451,
+    "target_classes": 12,
+    "target_distribution": {
+      "AU": 539,
+      "CA": 1428,
+      "DE": 1061,
+      "ES": 2249,
+      "FR": 5023,
+      "GB": 2324,
+      "IT": 2835,
+      "NDF": 124543,
+      "NL": 762,
+      "PT": 217,
+      "US": 62376,
+      "other": 10094
+    },
+    "unique_users": 213451
+  }
+}

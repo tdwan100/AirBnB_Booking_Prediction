@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from time import perf_counter
@@ -26,6 +27,8 @@ from airbnb_country.sessions import (
     combine_account_and_sessions,
     learn_session_vocabulary,
 )
+
+LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -247,11 +250,13 @@ def _session_features_for_fit_scope(
     fit_index: pd.Index,
     top_k: int,
 ) -> tuple[FeatureSet, SessionVocabulary]:
+    LOGGER.info("Learning session vocabulary from %s fit users", len(fit_index))
     vocabulary = learn_session_vocabulary(
         sessions_path,
         users.loc[fit_index, "id"],
         top_k=top_k,
     )
+    LOGGER.info("Aggregating session features for %s users", len(users))
     sessions = aggregate_sessions(sessions_path, users["id"], vocabulary)
     return (
         combine_account_and_sessions(users["id"], account_features, sessions),
@@ -269,6 +274,7 @@ def run_training(
     resolved_config = config or TrainingConfig()
     users = load_users(users_path)
     split = chronological_split(users)
+    LOGGER.info("Loaded users with chronological split %s", split.counts())
     account_features = build_account_features(users)
     full_features, _ = _session_features_for_fit_scope(
         sessions_path,
@@ -279,6 +285,7 @@ def run_training(
     )
 
     candidates: list[Candidate] = []
+    LOGGER.info("Evaluating destination-frequency baseline")
     frequency_started = perf_counter()
     frequency = FrequencyBaseline().fit(users.loc[split.train, TARGET_COLUMN])
     frequency_probabilities = frequency.predict_proba(len(split.tune))
@@ -299,6 +306,7 @@ def run_training(
     )
 
     if resolved_config.include_linear:
+        LOGGER.info("Fitting one-hot SGD logistic baseline")
         linear_started = perf_counter()
         linear = make_sgd_pipeline(full_features, random_seed=resolved_config.random_seed)
         linear.fit(
@@ -324,6 +332,7 @@ def run_training(
 
     account_candidate: Candidate | None = None
     if resolved_config.include_ablations:
+        LOGGER.info("Fitting account-only CatBoost ablation")
         account_candidate, _ = _fit_tuned_catboost(
             CATBOOST_TRIALS[0],
             account_features,
@@ -337,6 +346,7 @@ def run_training(
 
     full_candidates: list[Candidate] = []
     for trial in CATBOOST_TRIALS[: resolved_config.trial_limit]:
+        LOGGER.info("Fitting trial %s", trial.name)
         candidate, _ = _fit_tuned_catboost(
             trial,
             full_features,
@@ -346,8 +356,16 @@ def run_training(
         )
         candidates.append(candidate)
         full_candidates.append(candidate)
+        LOGGER.info(
+            "Completed %s: NDCG@5=%.6f, log loss=%.6f, iteration=%s",
+            candidate.name,
+            candidate.tune_metrics["ndcg_at_5"],
+            candidate.tune_metrics["log_loss"],
+            candidate.best_iteration,
+        )
 
     selected = _select_candidate(candidates)
+    LOGGER.info("Selected %s on May NDCG@5", selected.name)
     best_full = _select_candidate(full_candidates)
     refit_index = split.train.append(split.tune)
     refit_full_features, _ = _session_features_for_fit_scope(
@@ -372,6 +390,7 @@ def run_training(
     holdout_comparisons: list[dict[str, Any]] = []
     selected_holdout_metrics: dict[str, Any] | None = None
     for candidate in comparison_candidates:
+        LOGGER.info("Refitting %s through May for June evaluation", candidate.name)
         features = feature_options[candidate.feature_scope]
         started = perf_counter()
         refit_model = _fit_candidate_without_eval(
@@ -423,6 +442,7 @@ def run_training(
     else:
         final_features = account_features
         final_vocabulary = None
+    LOGGER.info("Refitting selected model on all labeled users")
     final_model = _fit_candidate_without_eval(
         selected,
         final_features,

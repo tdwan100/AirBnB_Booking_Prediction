@@ -32,6 +32,7 @@ airbnb-eda = "airbnb_country.eda:main"
 airbnb-train = "airbnb_country.train:main"
 airbnb-predict = "airbnb_country.predict:main"
 airbnb-api = "airbnb_country.api:main"
+airbnb-report-assets = "airbnb_country.reporting:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

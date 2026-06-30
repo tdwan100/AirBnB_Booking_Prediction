@@ -1,0 +1,17 @@
+column,missing,missing_share,unique_non_null
+date_first_booking,124543,0.5834734904029496,1976
+age,87990,0.41222575673105305,127
+first_affiliate_tracked,6065,0.028414015394633896,7
+affiliate_channel,0,0.0,8
+affiliate_provider,0,0.0,18
+country_destination,0,0.0,12
+date_account_created,0,0.0,1634
+first_browser,0,0.0,52
+first_device_type,0,0.0,9
+gender,0,0.0,4
+id,0,0.0,213451
+language,0,0.0,25
+signup_app,0,0.0,4
+signup_flow,0,0.0,17
+signup_method,0,0.0,3
+timestamp_first_active,0,0.0,213451
