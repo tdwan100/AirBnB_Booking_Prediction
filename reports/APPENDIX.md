@@ -1,123 +1,123 @@
 # Technical Appendix
 
+## Business target
+
+The raw label contains ten named countries plus two sentinel outcomes:
+
+- `NDF`: the user did not reach a destination.
+- `other`: a booking occurred, but the country is not identified.
+
+The booking model uses `country_destination != NDF` as its positive label,
+including `other` because a booking occurred. The conditional country model
+uses only AU, CA, DE, ES, FR, GB, IT, NL, PT, and US. This guarantees that the
+API's `predicted_country` is a specific country.
+
 ## Exploratory analysis
 
-The validated user input has 213,451 unique rows, 16 columns, account creation
-dates from 2010-01-01 through 2014-06-30, and 12 target classes.
-
-| Finding | Evidence | Modeling response |
+| Finding | Evidence | Response |
 |---|---:|---|
-| `NDF` prevalence | 124,543 users (58.35%) | Ranking metric plus macro-F1 and per-class review |
-| `US` prevalence | 62,376 users (29.22%) | Frequency baseline required |
-| Missing age | 87,990 users (41.22%) | Missingness indicator and median handling |
-| Birth-year-like age | 779 users | Convert relative to account year |
-| Other invalid age | Below 18 or above 100 | Replace with missing rather than clip |
-| Session events | 10,567,737 | DuckDB scan rather than full pandas load |
-| Labeled users with sessions | 73,815 (34.58%) | Zero aggregates plus `session_present` |
-| Null session user events | 34,496 | Exclude and count |
-| Session categories | 359 actions, 155 details, 10 types, 14 devices | Bounded training-only vocabularies |
+| Users | 213,451 unique IDs | Strict ID and schema validation |
+| `NDF` | 124,543 (58.35%) | Separate booking-propensity task |
+| `other` | 10,094 (4.73%) | Booking-positive, excluded from country labels |
+| `US` among specific countries | 62,376 of 78,814 (79.14%) | Frequency baseline and macro-F1 |
+| Missing age | 87,990 (41.22%) | Missingness flag and imputation |
+| Session events | 10,567,737 | DuckDB aggregation |
+| Labeled users with sessions | 73,815 (34.58%) | Zero aggregates plus presence flag |
+| Session vocabulary | 359 actions, 155 details, 10 types, 14 devices | Fit-scoped bounded categories |
 
-`date_first_booking` is present for every booking target and absent for every
-`NDF` row. It is therefore a direct target proxy and never enters a feature
-matrix. The unique user ID is used only for joins and lookup.
+`date_first_booking` is absent for every `NDF` row and present for every other
+target. It is a direct target proxy and never enters either model.
 
 ![Target distribution](eda/figures/target_distribution.png)
 
 ![Missingness](eda/figures/missingness.png)
 
-![Temporal volume and target drift](eda/figures/temporal_drift.png)
+![Temporal drift](eda/figures/temporal_drift.png)
 
-![Session coverage over time](eda/figures/session_coverage.png)
+![Session coverage](eda/figures/session_coverage.png)
 
-Machine-readable EDA outputs are in [`reports/eda`](eda/).
+## Features
 
-## Feature engineering
+Account features include normalized categories; age converted from birth-year
+entries and invalidated outside 18–100; age-quality flags; account and
+first-active calendar fields; and their date lag. Raw IDs, target, booking date,
+and raw timestamps are excluded.
 
-Account features include normalized categorical values, cleaned age and
-quality flags, account year/month/day/week/weekday, first-active
-year/month/day/weekday/hour, and the lag between first activity and account
-creation. Raw dates, target, booking date, and ID are excluded.
+Session features include event counts, duration availability and distribution,
+distinct counts, top-25 action/detail counts, action-type/device counts and
+shares, other-category buckets, and session presence. Category vocabularies
+are relearned for train, train-plus-May, and all-data refits without looking at
+future labels.
 
-Session features include event and observed-duration counts, missing-duration
-rate, sum/mean/median/standard deviation/max/p95 duration, distinct activity
-counts, top-25 action and detail counts, action-type and device
-counts/proportions, “other” buckets, and a session-presence indicator. Top
-values are relearned from train, train-plus-tune, and all-data fit scopes as
-appropriate.
+## Chronological validation
 
-## Validation design
+| Partition | Booking propensity | Conditional country |
+|---|---:|---:|
+| Through 2014-04-30 | 182,810 | 68,552 |
+| May 2014 tuning | 14,895 | 5,041 |
+| June 2014 holdout | 15,746 | 5,221 |
 
-| Partition | Dates | Users | Purpose |
-|---|---|---:|---|
-| Train | Through 2014-04-30 | 182,810 | Fit preprocessing and candidate models |
-| Tune | 2014-05-01–2014-05-31 | 14,895 | Hyperparameter selection by NDCG@5 |
-| Holdout | 2014-06-01–2014-06-30 | 15,746 | One-time final evaluation |
+The selected settings are determined on May, refit through May, and evaluated
+once on June. Final serving models are subsequently refit on all eligible
+labels.
 
-After May selection, the chosen settings were refit through May and evaluated
-once on June. The final serving model was then refit on all labels. June
-results were not used to change settings.
+## Booking propensity
 
-NDCG@5 rewards placing the single true destination near the top of the ranked
-list. Accuracy describes the required top country, macro-F1 exposes class
-collapse, and log loss evaluates the entire probability vector.
+| June holdout | ROC-AUC | Average precision | Accuracy @ .5 | Brier | Log loss |
+|---|---:|---:|---:|---:|---:|
+| Booking-rate baseline | 0.500000 | 0.376731 | 0.623269 | 0.236651 | 0.666272 |
+| **CatBoost** | **0.833373** | **0.747824** | **0.770037** | **0.159317** | **0.487742** |
 
-## Model iteration
+![Booking holdout](model/booking_holdout.png)
 
-All candidate metrics below are from May:
+## Conditional-country experiments
 
-| Candidate | Features | NDCG@5 | Accuracy | Macro-F1 | Log loss |
-|---|---|---:|---:|---:|---:|
-| Frequency | None | 0.819248 | 0.613696 | 0.063384 | 1.136609 |
-| SGD logistic | Account + sessions | 0.841246 | 0.679490 | 0.106833 | 1.221654 |
-| CatBoost account-only | Account | 0.833917 | 0.653441 | 0.105929 | 1.029231 |
-| **CatBoost d6/lr .08/L2 3** | **Account + sessions** | **0.848543** | **0.692716** | **0.113716** | **0.967095** |
-| CatBoost d8/lr .05/L2 3 | Account + sessions | 0.848417 | 0.692447 | 0.114394 | 0.990322 |
-| CatBoost d8/lr .08/L2 8 | Account + sessions | 0.847924 | 0.690567 | 0.113497 | 0.967875 |
-| CatBoost d10/lr .03/L2 8 | Account + sessions | 0.847695 | 0.690433 | 0.114259 | 1.098527 |
-| Balanced CatBoost d6 | Account + sessions | 0.565590 | 0.437194 | 0.085119 | 2.268345 |
-| Balanced CatBoost d8 | Account + sessions | 0.517510 | 0.403894 | 0.085221 | 2.316035 |
+All candidate metrics below are May results:
 
-Global balanced weighting was rejected: it overcorrected class priors and
-degraded the primary and secondary metrics. Greater depth increased runtime
-without improving ranking. The SGD model showed that a sparse linear approach
-was useful but less effective than native categorical trees.
+| Candidate | NDCG@5 | Accuracy | Macro-F1 | Log loss |
+|---|---:|---:|---:|---:|
+| Country frequency | 0.866161 | 0.780797 | 0.087691 | 0.951030 |
+| SGD logistic | 0.860304 | 0.773458 | 0.087265 | 1.464932 |
+| Account-only CatBoost | 0.866145 | 0.780797 | 0.087691 | 0.944676 |
+| **CatBoost d6/lr .08/L2 3** | **0.866163** | **0.780797** | **0.087691** | **0.939161** |
+| CatBoost d8/lr .05/L2 3 | 0.866092 | 0.780797 | 0.087691 | 0.953045 |
+| CatBoost d8/lr .08/L2 8 | 0.866022 | 0.780797 | 0.087691 | 0.941923 |
+| CatBoost d10/lr .03/L2 8 | 0.866057 | 0.780797 | 0.087691 | 1.027336 |
+| Balanced CatBoost d6 | 0.346051 | 0.119222 | 0.038700 | 2.282022 |
+| Balanced CatBoost d8 | 0.424609 | 0.116247 | 0.033840 | 2.289653 |
 
-![May model comparison](model/experiment_ndcg.png)
+![May country comparison](model/experiment_ndcg.png)
 
-## Holdout evidence and ablation
+Full balancing overcorrects the country priors and harms every reported
+selection metric. More complex unweighted trees add little beyond frequency.
+
+## Conditional-country holdout
 
 | June holdout | NDCG@5 | Accuracy | Macro-F1 | Log loss |
 |---|---:|---:|---:|---:|
-| Frequency | 0.825444 | 0.623269 | 0.063993 | 1.100085 |
-| Account-only CatBoost | 0.838666 | 0.658961 | 0.106109 | 0.994917 |
-| **Selected account + sessions** | **0.854652** | **0.702274** | **0.113969** | **0.926830** |
+| **Country frequency** | **0.875611** | **0.800038** | **0.088891** | 0.891508 |
+| Account-only CatBoost | 0.875539 | **0.800038** | **0.088891** | 0.888480 |
+| Session CatBoost | 0.875528 | **0.800038** | **0.088891** | **0.884174** |
 
-![June holdout comparison](model/holdout_comparison.png)
+![Country holdout](model/holdout_comparison.png)
 
-The selected model's nonzero top-1 recall is limited to `NDF` (0.8927) and
-`US` (0.5499). All ten remaining targets have zero top-1 recall. NDCG@5 is
-higher because the correct rare country can still appear lower in the top-five
-ranking.
+All three models choose `US` for every top-1 row. The selected CatBoost model
+slightly improves log loss, indicating probability refinement, but it does not
+demonstrate non-US top-1 discrimination.
 
-![Normalized confusion matrix](model/confusion_matrix.png)
+![Country confusion matrix](model/confusion_matrix.png)
 
-![Per-class recall](model/per_class_recall.png)
+![Country recall](model/per_class_recall.png)
 
-The exact tables are stored in [`reports/model`](model/), and complete nested
-metrics are stored in [`artifacts/final/metrics.json`](../artifacts/final/metrics.json).
+## Artifacts and assumptions
 
-## Reproducibility and serving assumptions
+The reviewed run used seed 42, six country trials, 50 maximum trees,
+ten-round early stopping, and top-25 session categories. It completed in
+482.936 seconds on CPU. Model version `742b48e4dff7` contains separate booking
+and conditional-country CatBoost models plus a compressed target-free feature
+lookup.
 
-The reviewed run used seed 42, six trials, 50 maximum trees, ten-round early
-stopping, and top-25 session categories. It completed in 915.01 seconds on CPU.
-The artifact records SHA-256 checksums for both raw inputs and runtime library
-versions. Model version `c28a6debac46` contains a 334 KB CatBoost model and an
-8.1 MB compressed feature lookup.
-
-Session records contain no event timestamp. This project assumes supplied
-session history is available at scoring time, but cannot prove that every event
-precedes the first booking. A production design needs event-time filtering.
-The API accepts only IDs in the lookup because no live profile/session feature
-service is provided. The all-data artifact is for serving; only June metrics
-should be interpreted as offline generalization evidence.
-
+Session rows lack event timestamps, so the system cannot prove that every
+event occurred before the first booking. The local API accepts known IDs rather
+than arbitrary live profiles. The final models are refit on all labels for
+serving; only the June holdouts represent offline generalization evidence.

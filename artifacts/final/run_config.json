@@ -9,7 +9,7 @@
       "sha256": "1d57dabe8b06534e51f86520ce6a66b6f67cce1704fb77a3fcfb596124858818"
     }
   },
-  "total_runtime_seconds": 915.01,
+  "total_runtime_seconds": 482.936,
   "training": {
     "early_stopping_rounds": 10,
     "include_ablations": true,

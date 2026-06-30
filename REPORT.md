@@ -1,56 +1,58 @@
 # First Airbnb Booking Country — Model Report
 
-## Overview
+## Objective and data
 
-This project predicts one of 12 first-booking outcomes, including `NDF` (“no
-destination found”), for 213,451 users. The implementation covers validated
-data loading, reproducible exploration, feature engineering, measured model
-iteration, a saved inference bundle, and a local web/API experience.
+The service must return a country, so I separated two questions: **will this
+user book?** and, **conditional on booking, which specific country is most
+likely?** `NDF` is used only as the negative booking outcome; `NDF` and `other`
+are excluded from the country classifier and can never be returned as
+`predicted_country`.
 
-EDA found substantial imbalance: `NDF` represents 58.35% of users and `US`
-29.22%. Age is missing for 41.22% and contains birth years and invalid values.
-The 10.57M session events match only 73,815 labeled users (34.58%), all created
-in 2014. `date_first_booking` was excluded because its missingness perfectly
-reveals `NDF`.
+The data contains 213,451 users and 10.57M session events. EDA found `NDF` at
+58.35%, missing age at 41.22%, anomalous birth-year-style ages, temporal drift,
+and session history for only 34.58% of labeled users. `date_first_booking` was
+removed because its missingness perfectly reveals `NDF`.
 
 ## Approach and validation
 
-Users were split by account creation date: train through April 2014 (182,810),
-tune/select on May (14,895), and test once on June (15,746). A chronological
-split better represents future signups and temporal drift than a random split.
-NDCG@5 was the selection metric because the API exposes a ranked top five; log
-loss broke ties. Top-1 accuracy, macro-F1, log loss, per-class metrics, and a
-confusion matrix provide complementary evidence.
+Validation follows account creation time. The booking model uses 182,810 users
+through April, 14,895 in May for tuning, and 15,746 in the untouched June
+holdout. After removing `NDF` and `other`, the country model uses 68,552/5,041/
+5,221 users respectively.
 
-Features include cleaned age, missingness, signup/affiliate/device categories,
-account and first-active calendar fields, and 118 bounded session aggregates.
-Session vocabularies were fit only on the relevant training partition. I
-compared a frequency baseline, sparse SGD logistic model, account-only
-CatBoost, four unweighted CatBoost settings, and two class-balanced settings.
-The balanced models were rejected because May NDCG@5 fell below 0.57.
+Features include cleaned account attributes, calendar fields, and 118 bounded
+session aggregates. Session vocabularies are fit only on the applicable
+temporal training scope. Country experiments include frequency, SGD logistic,
+account-only CatBoost, four unweighted CatBoost settings, and two balanced
+settings. May NDCG@5 selects the country model; booking quality is measured
+with ROC-AUC, average precision, log loss, Brier score, and accuracy.
 
-## Final performance
+## June performance
 
-| June holdout | NDCG@5 | Accuracy | Macro-F1 | Log loss |
+| Booking model | ROC-AUC | Avg. precision | Accuracy | Log loss |
 |---|---:|---:|---:|---:|
-| Frequency baseline | 0.825444 | 0.623269 | 0.063993 | 1.100085 |
-| Account-only CatBoost | 0.838666 | 0.658961 | 0.106109 | 0.994917 |
-| **Selected account + sessions** | **0.854652** | **0.702274** | **0.113969** | **0.926830** |
+| Rate baseline | 0.500000 | 0.376731 | 0.623269 | 0.666272 |
+| **CatBoost** | **0.833373** | **0.747824** | **0.770037** | **0.487742** |
 
-The selected depth-6 model improves ranking, accuracy, and log loss. However,
-top-1 recall is nonzero only for `NDF` (89.27%) and `US` (54.99%); rare-country
-performance remains inadequate. This is why macro-F1 stays low despite strong
-aggregate gains.
+| Conditional country | NDCG@5 | Accuracy | Macro-F1 | Log loss |
+|---|---:|---:|---:|---:|
+| Frequency | **0.875611** | **0.800038** | **0.088891** | 0.891508 |
+| Selected CatBoost | 0.875528 | **0.800038** | **0.088891** | **0.884174** |
+
+The booking model adds meaningful signal. The country model improves
+probability fit slightly but not ranking or top-1 prediction: it predicts `US`
+for every June row because `US` is 80.0% of known-country bookings. This
+negative result is more defensible than presenting `NDF` as a destination or
+claiming the 80% accuracy demonstrates country discrimination.
 
 ## Run and next steps
 
-Install with `python -m pip install -r requirements.txt`, launch with
-`python -m airbnb_country.api`, then open `http://127.0.0.1:8000`. The committed
-artifact serves known user IDs immediately.
+Install with `python -m pip install -r requirements.txt`, run
+`python -m airbnb_country.api`, and open `http://127.0.0.1:8000`. The response
+contains `booking_probability`, a real `predicted_country`, and five conditional
+country probabilities.
 
-With more time, I would obtain timestamped pre-booking sessions, evaluate
-minority-aware objectives beyond global balancing, calibrate probabilities,
-audit sensitive features, and monitor temporal coverage and label drift on a
-genuinely future cohort. See the [appendix](reports/APPENDIX.md) for full
-experiments, plots, assumptions, and reproducibility details.
-
+Next work should prioritize timestamped pre-booking events, geographic intent
+signals, minority-country evaluation, probability calibration, future-cohort
+validation, and sensitive-feature review. Full experiments and plots are in
+the [appendix](reports/APPENDIX.md).

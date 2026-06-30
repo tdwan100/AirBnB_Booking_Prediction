@@ -49,7 +49,10 @@ def _experiment_plot(experiments: pd.DataFrame, destination: Path) -> None:
         title="May model-selection performance",
         xlabel="NDCG@5",
         ylabel="",
-        xlim=(0.45, 0.87),
+        xlim=(
+            max(0, float(ordered["ndcg_at_5"].min()) - 0.05),
+            min(1, float(ordered["ndcg_at_5"].max()) + 0.03),
+        ),
     )
     axis.grid(axis="x", alpha=0.25)
     for index, value in enumerate(ordered["ndcg_at_5"]):
