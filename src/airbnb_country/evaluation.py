@@ -128,10 +128,19 @@ def evaluate_probabilities(
         }
         for index, label in enumerate(labels)
     }
+    effective_k = min(k, len(labels))
     return {
-        "ndcg_at_5": ndcg_at_k(truth, matrix, labels, k=k),
+        "ndcg_at_5": ndcg_at_k(truth, matrix, labels, k=effective_k),
         "top_1_accuracy": float(accuracy_score(truth, predictions)),
-        "macro_f1": float(f1_score(truth, predictions, labels=labels, average="macro")),
+        "macro_f1": float(
+            f1_score(
+                truth,
+                predictions,
+                labels=labels,
+                average="macro",
+                zero_division=0,
+            )
+        ),
         "log_loss": float(log_loss(truth, matrix, labels=labels)),
         "per_class": per_class,
         "confusion_matrix": confusion_matrix(truth, predictions, labels=labels).tolist(),
@@ -146,4 +155,3 @@ def compact_metrics(metrics: dict[str, Any]) -> dict[str, float]:
         key: float(metrics[key])
         for key in ("ndcg_at_5", "top_1_accuracy", "macro_f1", "log_loss")
     }
-

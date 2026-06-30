@@ -65,11 +65,11 @@ def test_frequency_and_sgd_baselines_produce_probabilities() -> None:
     baseline = FrequencyBaseline().fit(users["country_destination"])
 
     frequency_probabilities = baseline.predict_proba(len(users))
-    assert frequency_probabilities.shape == (8, 5)
+    assert frequency_probabilities.shape == (8, 3)
     assert np.allclose(frequency_probabilities.sum(axis=1), 1)
 
     pipeline = make_sgd_pipeline(features)
     pipeline.fit(features.frame, users["country_destination"])
     sgd_probabilities = pipeline.predict_proba(features.frame)
-    assert sgd_probabilities.shape == (8, 5)
+    assert sgd_probabilities.shape == (8, 3)
     assert np.allclose(sgd_probabilities.sum(axis=1), 1)

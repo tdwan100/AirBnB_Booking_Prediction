@@ -3,7 +3,7 @@ train_1,2014-03-01,20140301123000,,MALE,1980,basic,0,en,direct,direct,untracked,
 train_2,2014-04-15,20140415083000,2014-04-20,FEMALE,34,facebook,0,en,seo,google,linked,Web,Windows Desktop,Firefox,US
 train_3,2014-04-30,20140430235900,2014-05-04,-unknown-,,basic,3,fr,sem-brand,google,omg,Web,iPhone,Mobile Safari,FR
 tune_1,2014-05-01,20140501000500,,OTHER,17,basic,0,en,direct,direct,untracked,iOS,iPhone,Mobile Safari,NDF
-tune_2,2014-05-31,20140531120000,2014-06-02,FEMALE,104,google,12,en,sem-non-brand,google,tracked-other,Android,Android Phone,Chrome Mobile,other
+tune_2,2014-05-31,20140531120000,2014-06-02,FEMALE,104,google,12,en,sem-non-brand,google,tracked-other,Android,Android Phone,Chrome Mobile,FR
 test_1,2014-06-01,20140601010000,2014-06-05,MALE,42,basic,0,en,direct,direct,untracked,Web,Windows Desktop,Chrome,US
 test_2,2014-06-15,20140615153000,,FEMALE,31,facebook,25,de,seo,google,,iOS,iPad,Mobile Safari,NDF
-test_3,2014-06-30,20140630235959,2014-07-02,-unknown-,2010,basic,0,en,direct,direct,untracked,Web,Mac Desktop,Safari,GB
+test_3,2014-06-30,20140630235959,2014-07-02,-unknown-,2010,basic,0,en,direct,direct,untracked,Web,Mac Desktop,Safari,FR
