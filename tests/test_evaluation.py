@@ -6,6 +6,7 @@ from airbnb_country.baselines import FrequencyBaseline, make_sgd_pipeline
 from airbnb_country.data import load_users
 from airbnb_country.evaluation import (
     chronological_split,
+    evaluate_booking_probabilities,
     evaluate_probabilities,
     ndcg_at_k,
     ranked_labels,
@@ -73,3 +74,15 @@ def test_frequency_and_sgd_baselines_produce_probabilities() -> None:
     sgd_probabilities = pipeline.predict_proba(features.frame)
     assert sgd_probabilities.shape == (8, 3)
     assert np.allclose(sgd_probabilities.sum(axis=1), 1)
+
+
+def test_booking_probability_metrics_cover_discrimination_and_calibration() -> None:
+    metrics = evaluate_booking_probabilities(
+        [0, 0, 1, 1],
+        [0.1, 0.2, 0.8, 0.9],
+    )
+
+    assert metrics["roc_auc"] == 1.0
+    assert metrics["average_precision"] == 1.0
+    assert metrics["accuracy_at_0_5"] == 1.0
+    assert metrics["brier_score"] < 0.03

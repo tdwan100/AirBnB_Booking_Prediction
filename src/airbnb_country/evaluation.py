@@ -9,10 +9,13 @@ import numpy as np
 import pandas as pd
 from sklearn.metrics import (
     accuracy_score,
+    average_precision_score,
+    brier_score_loss,
     confusion_matrix,
     f1_score,
     log_loss,
     precision_recall_fscore_support,
+    roc_auc_score,
 )
 
 TRAIN_END = pd.Timestamp("2014-05-01")
@@ -154,4 +157,27 @@ def compact_metrics(metrics: dict[str, Any]) -> dict[str, float]:
     return {
         key: float(metrics[key])
         for key in ("ndcg_at_5", "top_1_accuracy", "macro_f1", "log_loss")
+    }
+
+
+def evaluate_booking_probabilities(
+    y_true: pd.Series | np.ndarray | list[int],
+    booking_probabilities: pd.Series | np.ndarray | list[float],
+) -> dict[str, float]:
+    """Evaluate the separate probability that a user makes any booking."""
+
+    truth = np.asarray(y_true, dtype=int)
+    probabilities = np.asarray(booking_probabilities, dtype=float)
+    if truth.shape != probabilities.shape:
+        raise ValueError("Booking targets and probabilities must have equal shape")
+    if not np.isfinite(probabilities).all() or ((probabilities < 0) | (probabilities > 1)).any():
+        raise ValueError("Booking probabilities must be finite and between zero and one")
+    predictions = probabilities >= 0.5
+    return {
+        "roc_auc": float(roc_auc_score(truth, probabilities)),
+        "average_precision": float(average_precision_score(truth, probabilities)),
+        "brier_score": float(brier_score_loss(truth, probabilities)),
+        "log_loss": float(log_loss(truth, probabilities, labels=[0, 1])),
+        "accuracy_at_0_5": float(accuracy_score(truth, predictions)),
+        "booking_rate": float(truth.mean()),
     }

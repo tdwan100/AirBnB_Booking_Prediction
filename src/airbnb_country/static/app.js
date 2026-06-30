@@ -18,20 +18,19 @@ function formatProbability(value) {
 }
 
 function renderPrediction(payload) {
-  const top = payload.ranking[0];
+  const top = payload.country_ranking[0];
   document.querySelector("#predicted-country").textContent = payload.predicted_country;
   document.querySelector("#predicted-confidence").textContent = formatProbability(
     top.probability,
   );
   document.querySelector("#prediction-context").textContent =
-    payload.predicted_country === "NDF"
-      ? `For ${payload.user_id}, the model ranks “no destination found” above a completed booking.`
-      : `For ${payload.user_id}, ${payload.predicted_country} is the highest-ranked first destination.`;
+    `For ${payload.user_id}, booking likelihood is ${formatProbability(payload.booking_probability)}. ` +
+    `Conditional on booking, ${payload.predicted_country} is the highest-ranked country.`;
   document.querySelector("#model-version").textContent =
     `model ${payload.model_version}`;
 
   rankingList.replaceChildren();
-  payload.ranking.forEach((item, index) => {
+  payload.country_ranking.forEach((item, index) => {
     const row = document.createElement("li");
     row.className = "ranking-item";
 

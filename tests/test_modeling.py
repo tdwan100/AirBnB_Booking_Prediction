@@ -20,9 +20,13 @@ def test_training_runs_selection_holdout_and_final_refit() -> None:
     )
 
     assert result.split_counts == {"train": 3, "tune": 2, "holdout": 3}
+    assert result.destination_split_counts == {"train": 2, "tune": 1, "holdout": 2}
     assert len(result.experiments) == 2
     assert sum(experiment["selected"] for experiment in result.experiments) == 1
     assert result.selected_name
     assert 0 <= result.selected_holdout_metrics["ndcg_at_5"] <= 1
+    assert 0 <= result.booking_holdout_metrics["roc_auc"] <= 1
     assert len(result.final_features.frame) == 8
-    assert set(result.target_labels) == {"FR", "NDF", "US"}
+    assert set(result.target_labels) == {"FR", "US"}
+    assert "NDF" not in result.target_labels
+    assert "other" not in result.target_labels

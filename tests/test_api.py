@@ -30,8 +30,10 @@ def test_prediction_contract(artifact_dir: Path) -> None:
     assert response.status_code == 200
     payload = response.json()
     assert payload["user_id"] == "test_1"
-    assert payload["predicted_country"] == payload["ranking"][0]["country"]
-    assert len(payload["ranking"]) == 3
+    assert payload["predicted_country"] == payload["country_ranking"][0]["country"]
+    assert payload["predicted_country"] not in {"NDF", "other"}
+    assert len(payload["country_ranking"]) == 2
+    assert 0 <= payload["booking_probability"] <= 1
     assert payload["model_version"] == predictor.model_version
     assert payload == predictor.predict_records(["test_1"])[0]
 

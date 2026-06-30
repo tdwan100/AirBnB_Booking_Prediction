@@ -39,8 +39,9 @@ class RankedCountry(BaseModel):
 
 class PredictionResponse(BaseModel):
     user_id: str
+    booking_probability: float
     predicted_country: str
-    ranking: list[RankedCountry]
+    country_ranking: list[RankedCountry]
     model_version: str
 
 
@@ -82,8 +83,8 @@ def create_app(
         title="Airbnb First-Booking Country",
         version="0.1.0",
         description=(
-            "Predicts the first-booking destination for users present in the "
-            "artifact's precomputed feature lookup."
+            "Estimates booking likelihood and predicts a specific first-booking "
+            "country conditional on booking for users in the feature lookup."
         ),
         lifespan=lifespan,
     )

@@ -103,18 +103,18 @@
         </article>
         <article>
           <span class="context-number">02</span>
-          <h3>What NDF means</h3>
+          <h3>Two-stage prediction</h3>
           <p>
-            “NDF” means no destination was found. It is a valid outcome, not a
-            country, and is common in the historical labels.
+            Booking likelihood is estimated separately. The destination model
+            is conditional on booking and always returns a specific country.
           </p>
         </article>
         <article>
           <span class="context-number">03</span>
           <h3>How to read confidence</h3>
           <p>
-            Scores are model probabilities, useful for ranking alternatives.
-            They should not be treated as calibrated business forecasts.
+            Country scores rank conditional destinations; booking likelihood
+            answers a different question. Neither is assumed perfectly calibrated.
           </p>
         </article>
       </section>

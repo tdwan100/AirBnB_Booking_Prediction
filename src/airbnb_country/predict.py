@@ -40,38 +40,54 @@ class ArtifactPredictor:
             raise DataValidationError("Feature lookup contains no users")
         return str(self.artifact.feature_store.index[0])
 
-    def _probabilities(self, user_ids: list[str]) -> tuple[np.ndarray, np.ndarray]:
+    def _probabilities(
+        self,
+        user_ids: list[str],
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         unknown = sorted(set(user_ids) - self._known_users)
         if unknown:
             examples = unknown[:3]
             raise KeyError(f"Unknown user_id values: {examples}")
-        features = self.artifact.feature_store.loc[
+        all_features = self.artifact.feature_store.loc[
             user_ids,
             self.artifact.metadata["feature_columns"],
+        ]
+        country_features = all_features.loc[
+            :,
+            self.artifact.metadata["country_feature_columns"],
         ]
         family = self.artifact.metadata["model_family"]
         with self._prediction_lock:
             if family == "frequency":
-                probabilities = self.artifact.model.predict_proba(len(features))
+                probabilities = self.artifact.model.predict_proba(len(country_features))
             else:
-                probabilities = self.artifact.model.predict_proba(features)
+                probabilities = self.artifact.model.predict_proba(country_features)
+            booking_matrix = np.asarray(
+                self.artifact.booking_model.predict_proba(all_features),
+                dtype=float,
+            )
         classes = np.asarray(self.artifact.metadata["target_labels"], dtype=str)
         matrix = np.asarray(probabilities, dtype=float)
         if matrix.shape != (len(user_ids), len(classes)):
             raise DataValidationError("Model output shape does not match artifact classes")
-        return matrix, classes
+        booking_classes = np.asarray(self.artifact.booking_model.classes_)
+        booked_positions = np.flatnonzero(booking_classes == 1)
+        if len(booked_positions) != 1:
+            raise DataValidationError("Booking model does not expose the booked class")
+        booking_probabilities = booking_matrix[:, booked_positions[0]]
+        return matrix, classes, booking_probabilities
 
     def predict_records(self, user_ids: Iterable[str], *, top_k: int = 5) -> list[dict[str, Any]]:
         cleaned = [str(user_id).strip() for user_id in user_ids]
         if not cleaned or any(not user_id for user_id in cleaned):
             raise DataValidationError("At least one non-blank user_id is required")
-        probabilities, classes = self._probabilities(cleaned)
+        probabilities, classes, booking_probabilities = self._probabilities(cleaned)
         effective_k = min(top_k, len(classes))
         order = np.argsort(-probabilities, axis=1, kind="stable")[:, :effective_k]
 
         records: list[dict[str, Any]] = []
         for row_index, user_id in enumerate(cleaned):
-            ranking = [
+            country_ranking = [
                 {
                     "country": str(classes[class_index]),
                     "probability": float(probabilities[row_index, class_index]),
@@ -81,8 +97,9 @@ class ArtifactPredictor:
             records.append(
                 {
                     "user_id": user_id,
-                    "predicted_country": ranking[0]["country"],
-                    "ranking": ranking,
+                    "booking_probability": float(booking_probabilities[row_index]),
+                    "predicted_country": country_ranking[0]["country"],
+                    "country_ranking": country_ranking,
                     "model_version": self.model_version,
                 }
             )
@@ -118,10 +135,11 @@ def main() -> None:
             "rank": rank,
             "country": prediction["country"],
             "probability": prediction["probability"],
+            "booking_probability": record["booking_probability"],
             "model_version": record["model_version"],
         }
         for record in records
-        for rank, prediction in enumerate(record["ranking"], start=1)
+        for rank, prediction in enumerate(record["country_ranking"], start=1)
     ]
     args.output.parent.mkdir(parents=True, exist_ok=True)
     pd.DataFrame(rows).to_csv(args.output, index=False)

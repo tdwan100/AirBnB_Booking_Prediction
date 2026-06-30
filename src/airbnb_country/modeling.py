@@ -1,4 +1,4 @@
-"""Model iteration, chronological selection, holdout evaluation, and final refit."""
+"""Two-stage booking propensity and conditional-country model development."""
 
 from __future__ import annotations
 
@@ -13,11 +13,12 @@ import pandas as pd
 from catboost import CatBoostClassifier
 
 from airbnb_country.baselines import FrequencyBaseline, make_sgd_pipeline
-from airbnb_country.data import TARGET_COLUMN, load_users
+from airbnb_country.data import TARGET_COLUMN, TARGET_LABELS, load_users
 from airbnb_country.evaluation import (
     SplitIndices,
     chronological_split,
     compact_metrics,
+    evaluate_booking_probabilities,
     evaluate_probabilities,
 )
 from airbnb_country.features import FeatureSet, build_account_features
@@ -30,6 +31,9 @@ from airbnb_country.sessions import (
 
 LOGGER = logging.getLogger(__name__)
 
+NON_COUNTRY_LABELS = frozenset({"NDF", "other"})
+SPECIFIC_COUNTRIES = tuple(label for label in TARGET_LABELS if label not in NON_COUNTRY_LABELS)
+
 
 @dataclass(frozen=True)
 class CatBoostTrial:
@@ -41,13 +45,14 @@ class CatBoostTrial:
 
 
 CATBOOST_TRIALS = (
-    CatBoostTrial("catboost_full_d6_lr08_l2_3", 6, 0.08, 3),
-    CatBoostTrial("catboost_full_d8_lr05_l2_3", 8, 0.05, 3),
-    CatBoostTrial("catboost_full_d8_lr08_l2_8", 8, 0.08, 8),
-    CatBoostTrial("catboost_full_d10_lr03_l2_8", 10, 0.03, 8),
-    CatBoostTrial("catboost_full_balanced_d6", 6, 0.08, 3, "Balanced"),
-    CatBoostTrial("catboost_full_balanced_d8", 8, 0.05, 8, "Balanced"),
+    CatBoostTrial("country_catboost_d6_lr08_l2_3", 6, 0.08, 3),
+    CatBoostTrial("country_catboost_d8_lr05_l2_3", 8, 0.05, 3),
+    CatBoostTrial("country_catboost_d8_lr08_l2_8", 8, 0.08, 8),
+    CatBoostTrial("country_catboost_d10_lr03_l2_8", 10, 0.03, 8),
+    CatBoostTrial("country_catboost_balanced_d6", 6, 0.08, 3, "Balanced"),
+    CatBoostTrial("country_catboost_balanced_d8", 8, 0.05, 8, "Balanced"),
 )
+BOOKING_TRIAL = CatBoostTrial("booking_catboost_d6_lr08_l2_3", 6, 0.08, 3)
 
 
 @dataclass(frozen=True)
@@ -84,7 +89,7 @@ class Candidate:
             "name": self.name,
             "family": self.family,
             "feature_scope": self.feature_scope,
-            "evaluation_split": "may_2014_tuning",
+            "evaluation_split": "may_2014_specific_country_tuning",
             "duration_seconds": round(self.duration_seconds, 3),
             "best_iteration": self.best_iteration,
             "parameters": asdict(self.trial) if self.trial else {},
@@ -96,6 +101,7 @@ class Candidate:
 class TrainingResult:
     config: TrainingConfig
     split_counts: dict[str, int]
+    destination_split_counts: dict[str, int]
     experiments: list[dict[str, Any]]
     selected_name: str
     selected_family: str
@@ -104,14 +110,20 @@ class TrainingResult:
     selected_tune_metrics: dict[str, Any]
     holdout_comparisons: list[dict[str, Any]]
     selected_holdout_metrics: dict[str, Any]
+    booking_tuning_metrics: dict[str, Any]
+    booking_holdout_metrics: dict[str, Any]
+    booking_baseline_holdout_metrics: dict[str, Any]
+    booking_best_iteration: int
     final_model: Any
+    final_booking_model: CatBoostClassifier
     final_features: FeatureSet
-    final_vocabulary: SessionVocabulary | None
+    destination_feature_columns: tuple[str, ...]
+    final_vocabulary: SessionVocabulary
     user_ids: pd.Series
     target_labels: tuple[str, ...]
 
 
-def _catboost_model(
+def _country_catboost_model(
     trial: CatBoostTrial,
     *,
     iterations: int,
@@ -134,13 +146,52 @@ def _catboost_model(
     return CatBoostClassifier(**parameters)
 
 
+def _booking_catboost_model(
+    *,
+    iterations: int,
+    random_seed: int,
+) -> CatBoostClassifier:
+    return CatBoostClassifier(
+        iterations=iterations,
+        depth=BOOKING_TRIAL.depth,
+        learning_rate=BOOKING_TRIAL.learning_rate,
+        l2_leaf_reg=BOOKING_TRIAL.l2_leaf_reg,
+        loss_function="Logloss",
+        eval_metric="Logloss",
+        random_seed=random_seed,
+        allow_writing_files=False,
+        thread_count=-1,
+        verbose=False,
+    )
+
+
 def _model_classes(model: Any, family: str) -> np.ndarray:
     if family == "sgd":
         return np.asarray(model.named_steps["classifier"].classes_, dtype=str)
     return np.asarray(model.classes_, dtype=str)
 
 
-def _fit_tuned_catboost(
+def _filter_split(split: SplitIndices, eligible: pd.Index) -> SplitIndices:
+    return SplitIndices(
+        train=split.train[split.train.isin(eligible)],
+        tune=split.tune[split.tune.isin(eligible)],
+        holdout=split.holdout[split.holdout.isin(eligible)],
+    )
+
+
+def _booking_targets(users: pd.DataFrame) -> pd.Series:
+    return users[TARGET_COLUMN].ne("NDF").astype("int8")
+
+
+def _booking_probability(model: CatBoostClassifier, features: pd.DataFrame) -> np.ndarray:
+    classes = np.asarray(model.classes_)
+    booked_positions = np.flatnonzero(classes == 1)
+    if len(booked_positions) != 1:
+        raise AssertionError("Booking model must expose binary classes zero and one")
+    return np.asarray(model.predict_proba(features), dtype=float)[:, booked_positions[0]]
+
+
+def _fit_tuned_country_catboost(
     trial: CatBoostTrial,
     features: FeatureSet,
     users: pd.DataFrame,
@@ -149,8 +200,8 @@ def _fit_tuned_catboost(
     *,
     name: str | None = None,
     feature_scope: str = "account+sessions",
-) -> tuple[Candidate, CatBoostClassifier]:
-    model = _catboost_model(
+) -> Candidate:
+    model = _country_catboost_model(
         trial,
         iterations=config.max_iterations,
         random_seed=config.random_seed,
@@ -177,10 +228,11 @@ def _fit_tuned_catboost(
     )
     reported_iteration = model.get_best_iteration()
     best_iteration = (
-        int(reported_iteration + 1) if reported_iteration is not None and reported_iteration >= 0
+        int(reported_iteration + 1)
+        if reported_iteration is not None and reported_iteration >= 0
         else config.max_iterations
     )
-    candidate = Candidate(
+    return Candidate(
         name=name or trial.name,
         family="catboost",
         feature_scope=feature_scope,
@@ -189,10 +241,9 @@ def _fit_tuned_catboost(
         best_iteration=best_iteration,
         trial=trial,
     )
-    return candidate, model
 
 
-def _fit_candidate_without_eval(
+def _fit_country_candidate_without_eval(
     candidate: Candidate,
     features: FeatureSet,
     users: pd.DataFrame,
@@ -207,7 +258,7 @@ def _fit_candidate_without_eval(
         return model
     if candidate.trial is None or candidate.best_iteration is None:
         raise AssertionError("CatBoost candidates require a trial and selected iteration")
-    model = _catboost_model(
+    model = _country_catboost_model(
         candidate.trial,
         iterations=candidate.best_iteration,
         random_seed=config.random_seed,
@@ -221,15 +272,16 @@ def _fit_candidate_without_eval(
     return model
 
 
-def _predict_candidate(
+def _predict_country_candidate(
     model: Any,
     family: str,
     features: pd.DataFrame,
 ) -> tuple[np.ndarray, np.ndarray]:
-    if family == "frequency":
-        probabilities = model.predict_proba(len(features))
-    else:
-        probabilities = model.predict_proba(features)
+    probabilities = (
+        model.predict_proba(len(features))
+        if family == "frequency"
+        else model.predict_proba(features)
+    )
     return probabilities, _model_classes(model, family)
 
 
@@ -264,17 +316,95 @@ def _session_features_for_fit_scope(
     )
 
 
+def _fit_booking_tuning_model(
+    features: FeatureSet,
+    users: pd.DataFrame,
+    split: SplitIndices,
+    config: TrainingConfig,
+) -> tuple[dict[str, Any], int]:
+    targets = _booking_targets(users)
+    baseline_probability = float(targets.loc[split.train].mean())
+    baseline_metrics = evaluate_booking_probabilities(
+        targets.loc[split.tune],
+        np.full(len(split.tune), baseline_probability),
+    )
+
+    model = _booking_catboost_model(
+        iterations=config.max_iterations,
+        random_seed=config.random_seed,
+    )
+    started = perf_counter()
+    model.fit(
+        features.frame.loc[split.train],
+        targets.loc[split.train],
+        cat_features=list(features.categorical_columns),
+        eval_set=(features.frame.loc[split.tune], targets.loc[split.tune]),
+        early_stopping_rounds=config.early_stopping_rounds,
+        use_best_model=True,
+        verbose=False,
+    )
+    probabilities = _booking_probability(model, features.frame.loc[split.tune])
+    model_metrics = evaluate_booking_probabilities(targets.loc[split.tune], probabilities)
+    reported_iteration = model.get_best_iteration()
+    best_iteration = (
+        int(reported_iteration + 1)
+        if reported_iteration is not None and reported_iteration >= 0
+        else config.max_iterations
+    )
+    return (
+        {
+            "selection_metric": "log_loss",
+            "baseline": baseline_metrics,
+            "catboost": model_metrics,
+            "duration_seconds": round(perf_counter() - started, 3),
+            "best_iteration": best_iteration,
+            "parameters": asdict(BOOKING_TRIAL),
+        },
+        best_iteration,
+    )
+
+
+def _fit_booking_without_eval(
+    features: FeatureSet,
+    users: pd.DataFrame,
+    fit_index: pd.Index,
+    *,
+    iterations: int,
+    random_seed: int,
+) -> CatBoostClassifier:
+    model = _booking_catboost_model(iterations=iterations, random_seed=random_seed)
+    model.fit(
+        features.frame.loc[fit_index],
+        _booking_targets(users).loc[fit_index],
+        cat_features=list(features.categorical_columns),
+        verbose=False,
+    )
+    return model
+
+
 def run_training(
     users_path: str | Path,
     sessions_path: str | Path,
     config: TrainingConfig | None = None,
 ) -> TrainingResult:
-    """Run model development without serializing output artifacts."""
+    """Develop and refit booking and conditional-country models."""
 
     resolved_config = config or TrainingConfig()
     users = load_users(users_path)
     split = chronological_split(users)
-    LOGGER.info("Loaded users with chronological split %s", split.counts())
+    country_index = users.index[users[TARGET_COLUMN].isin(SPECIFIC_COUNTRIES)]
+    destination_split = _filter_split(split, country_index)
+    if min(destination_split.counts().values()) == 0:
+        raise ValueError(
+            "Specific-country filtering produced an empty chronological partition: "
+            f"{destination_split.counts()}"
+        )
+    LOGGER.info(
+        "Loaded all-user split %s and specific-country split %s",
+        split.counts(),
+        destination_split.counts(),
+    )
+
     account_features = build_account_features(users)
     full_features, _ = _session_features_for_fit_scope(
         sessions_path,
@@ -284,19 +414,28 @@ def run_training(
         resolved_config.top_k_categories,
     )
 
+    LOGGER.info("Fitting booking propensity model")
+    booking_tuning_metrics, booking_best_iteration = _fit_booking_tuning_model(
+        full_features,
+        users,
+        split,
+        resolved_config,
+    )
+
     candidates: list[Candidate] = []
-    LOGGER.info("Evaluating destination-frequency baseline")
+    LOGGER.info("Evaluating specific-country frequency baseline")
     frequency_started = perf_counter()
-    frequency = FrequencyBaseline().fit(users.loc[split.train, TARGET_COLUMN])
-    frequency_probabilities = frequency.predict_proba(len(split.tune))
+    frequency = FrequencyBaseline().fit(
+        users.loc[destination_split.train, TARGET_COLUMN]
+    )
     frequency_metrics = evaluate_probabilities(
-        users.loc[split.tune, TARGET_COLUMN],
-        frequency_probabilities,
+        users.loc[destination_split.tune, TARGET_COLUMN],
+        frequency.predict_proba(len(destination_split.tune)),
         frequency.classes_,
     )
     candidates.append(
         Candidate(
-            name="destination_frequency",
+            name="country_frequency",
             family="frequency",
             feature_scope="none",
             tune_metrics=frequency_metrics,
@@ -306,22 +445,21 @@ def run_training(
     )
 
     if resolved_config.include_linear:
-        LOGGER.info("Fitting one-hot SGD logistic baseline")
+        LOGGER.info("Fitting specific-country SGD logistic baseline")
         linear_started = perf_counter()
         linear = make_sgd_pipeline(full_features, random_seed=resolved_config.random_seed)
         linear.fit(
-            full_features.frame.loc[split.train],
-            users.loc[split.train, TARGET_COLUMN],
+            full_features.frame.loc[destination_split.train],
+            users.loc[destination_split.train, TARGET_COLUMN],
         )
-        linear_probabilities = linear.predict_proba(full_features.frame.loc[split.tune])
         linear_metrics = evaluate_probabilities(
-            users.loc[split.tune, TARGET_COLUMN],
-            linear_probabilities,
+            users.loc[destination_split.tune, TARGET_COLUMN],
+            linear.predict_proba(full_features.frame.loc[destination_split.tune]),
             _model_classes(linear, "sgd"),
         )
         candidates.append(
             Candidate(
-                name="sgd_logistic_full",
+                name="country_sgd_logistic",
                 family="sgd",
                 feature_scope="account+sessions",
                 tune_metrics=linear_metrics,
@@ -332,26 +470,26 @@ def run_training(
 
     account_candidate: Candidate | None = None
     if resolved_config.include_ablations:
-        LOGGER.info("Fitting account-only CatBoost ablation")
-        account_candidate, _ = _fit_tuned_catboost(
+        LOGGER.info("Fitting specific-country account-only CatBoost ablation")
+        account_candidate = _fit_tuned_country_catboost(
             CATBOOST_TRIALS[0],
             account_features,
             users,
-            split,
+            destination_split,
             resolved_config,
-            name="catboost_account_only",
+            name="country_catboost_account_only",
             feature_scope="account",
         )
         candidates.append(account_candidate)
 
     full_candidates: list[Candidate] = []
     for trial in CATBOOST_TRIALS[: resolved_config.trial_limit]:
-        LOGGER.info("Fitting trial %s", trial.name)
-        candidate, _ = _fit_tuned_catboost(
+        LOGGER.info("Fitting country trial %s", trial.name)
+        candidate = _fit_tuned_country_catboost(
             trial,
             full_features,
             users,
-            split,
+            destination_split,
             resolved_config,
         )
         candidates.append(candidate)
@@ -365,14 +503,16 @@ def run_training(
         )
 
     selected = _select_candidate(candidates)
-    LOGGER.info("Selected %s on May NDCG@5", selected.name)
     best_full = _select_candidate(full_candidates)
-    refit_index = split.train.append(split.tune)
+    LOGGER.info("Selected conditional-country model %s", selected.name)
+
+    temporal_refit_index = split.train.append(split.tune)
+    country_refit_index = destination_split.train.append(destination_split.tune)
     refit_full_features, _ = _session_features_for_fit_scope(
         sessions_path,
         users,
         account_features,
-        refit_index,
+        temporal_refit_index,
         resolved_config.top_k_categories,
     )
     feature_options = {
@@ -390,23 +530,23 @@ def run_training(
     holdout_comparisons: list[dict[str, Any]] = []
     selected_holdout_metrics: dict[str, Any] | None = None
     for candidate in comparison_candidates:
-        LOGGER.info("Refitting %s through May for June evaluation", candidate.name)
+        LOGGER.info("Refitting %s through May for country holdout", candidate.name)
         features = feature_options[candidate.feature_scope]
         started = perf_counter()
-        refit_model = _fit_candidate_without_eval(
+        refit_model = _fit_country_candidate_without_eval(
             candidate,
             features,
             users,
-            refit_index,
+            country_refit_index,
             resolved_config,
         )
-        probabilities, classes = _predict_candidate(
+        probabilities, classes = _predict_country_candidate(
             refit_model,
             candidate.family,
-            features.frame.loc[split.holdout],
+            features.frame.loc[destination_split.holdout],
         )
         metrics = evaluate_probabilities(
-            users.loc[split.holdout, TARGET_COLUMN],
+            users.loc[destination_split.holdout, TARGET_COLUMN],
             probabilities,
             classes,
         )
@@ -415,7 +555,7 @@ def run_training(
                 "name": candidate.name,
                 "family": candidate.family,
                 "feature_scope": candidate.feature_scope,
-                "evaluation_split": "june_2014_holdout",
+                "evaluation_split": "june_2014_specific_country_holdout",
                 "duration_seconds": round(perf_counter() - started, 3),
                 "best_iteration": candidate.best_iteration,
                 "selected_on_tuning": candidate.name == selected.name,
@@ -427,30 +567,62 @@ def run_training(
             selected_holdout_metrics = metrics
 
     if selected_holdout_metrics is None:
-        raise AssertionError("Selected candidate was not evaluated on the holdout")
+        raise AssertionError("Selected country candidate was not evaluated on holdout")
 
-    all_index = users.index
-    final_vocabulary: SessionVocabulary | None
-    if selected.feature_scope == "account+sessions":
-        final_features, final_vocabulary = _session_features_for_fit_scope(
-            sessions_path,
-            users,
-            account_features,
-            all_index,
-            resolved_config.top_k_categories,
-        )
-    else:
-        final_features = account_features
-        final_vocabulary = None
-    LOGGER.info("Refitting selected model on all labeled users")
-    final_model = _fit_candidate_without_eval(
-        selected,
-        final_features,
+    LOGGER.info("Refitting booking model through May for all-user holdout")
+    booking_refit_model = _fit_booking_without_eval(
+        refit_full_features,
         users,
-        all_index,
+        temporal_refit_index,
+        iterations=booking_best_iteration,
+        random_seed=resolved_config.random_seed,
+    )
+    booking_targets = _booking_targets(users)
+    booking_holdout_metrics = evaluate_booking_probabilities(
+        booking_targets.loc[split.holdout],
+        _booking_probability(
+            booking_refit_model,
+            refit_full_features.frame.loc[split.holdout],
+        ),
+    )
+    refit_booking_rate = float(booking_targets.loc[temporal_refit_index].mean())
+    booking_baseline_holdout_metrics = evaluate_booking_probabilities(
+        booking_targets.loc[split.holdout],
+        np.full(len(split.holdout), refit_booking_rate),
+    )
+
+    LOGGER.info("Building all-data session features")
+    final_features, final_vocabulary = _session_features_for_fit_scope(
+        sessions_path,
+        users,
+        account_features,
+        users.index,
+        resolved_config.top_k_categories,
+    )
+    final_feature_options = {
+        "none": account_features,
+        "account": account_features,
+        "account+sessions": final_features,
+    }
+    destination_final_features = final_feature_options[selected.feature_scope]
+    LOGGER.info("Refitting selected country and booking models on all eligible data")
+    final_model = _fit_country_candidate_without_eval(
+        selected,
+        destination_final_features,
+        users,
+        country_index,
         resolved_config,
     )
+    final_booking_model = _fit_booking_without_eval(
+        final_features,
+        users,
+        users.index,
+        iterations=booking_best_iteration,
+        random_seed=resolved_config.random_seed,
+    )
     final_classes = tuple(_model_classes(final_model, selected.family).tolist())
+    if NON_COUNTRY_LABELS.intersection(final_classes):
+        raise AssertionError("Country model cannot expose NDF or other as a class")
 
     experiments = [candidate.experiment_record() for candidate in candidates]
     for experiment in experiments:
@@ -459,6 +631,7 @@ def run_training(
     return TrainingResult(
         config=resolved_config,
         split_counts=split.counts(),
+        destination_split_counts=destination_split.counts(),
         experiments=experiments,
         selected_name=selected.name,
         selected_family=selected.family,
@@ -467,8 +640,14 @@ def run_training(
         selected_tune_metrics=selected.tune_metrics,
         holdout_comparisons=holdout_comparisons,
         selected_holdout_metrics=selected_holdout_metrics,
+        booking_tuning_metrics=booking_tuning_metrics,
+        booking_holdout_metrics=booking_holdout_metrics,
+        booking_baseline_holdout_metrics=booking_baseline_holdout_metrics,
+        booking_best_iteration=booking_best_iteration,
         final_model=final_model,
+        final_booking_model=final_booking_model,
         final_features=final_features,
+        destination_feature_columns=tuple(destination_final_features.frame.columns),
         final_vocabulary=final_vocabulary,
         user_ids=users["id"].copy(),
         target_labels=final_classes,

@@ -20,7 +20,7 @@ from catboost import CatBoostClassifier
 from airbnb_country.data import ID_COLUMN, LEAKAGE_COLUMNS, TARGET_COLUMN, DataValidationError
 from airbnb_country.modeling import TrainingResult
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def file_sha256(path: str | Path) -> str:
@@ -72,7 +72,9 @@ def save_training_result(
         "selected_family": result.selected_family,
         "selected_feature_scope": result.selected_feature_scope,
         "selected_best_iteration": result.selected_best_iteration,
+        "booking_best_iteration": result.booking_best_iteration,
         "feature_columns": feature_columns,
+        "destination_feature_columns": list(result.destination_feature_columns),
         "target_labels": list(result.target_labels),
         "config": asdict(result.config),
         "users_sha256": users_hash,
@@ -85,6 +87,8 @@ def save_training_result(
         result.final_model.save_model(model_path)
     else:
         joblib.dump(result.final_model, model_path)
+    booking_model_file = "booking_model.cbm"
+    result.final_booking_model.save_model(destination / booking_model_file)
 
     feature_store = result.final_features.frame.reset_index(drop=True).copy()
     feature_store.insert(0, ID_COLUMN, result.user_ids.reset_index(drop=True))
@@ -102,11 +106,19 @@ def save_training_result(
         "selection_split": "May 2014",
         "holdout_split": "June 2014",
         "split_counts": result.split_counts,
+        "specific_country_split_counts": result.destination_split_counts,
+        "country_labels": list(result.target_labels),
+        "excluded_country_labels": ["NDF", "other"],
         "selected_model": result.selected_name,
         "selected_tuning_metrics": result.selected_tune_metrics,
         "selected_holdout_metrics": result.selected_holdout_metrics,
         "experiments": result.experiments,
         "holdout_comparisons": result.holdout_comparisons,
+        "booking_tuning": result.booking_tuning_metrics,
+        "booking_holdout": {
+            "baseline": result.booking_baseline_holdout_metrics,
+            "catboost": result.booking_holdout_metrics,
+        },
     }
     _json_write(destination / "metrics.json", metrics)
 
@@ -135,10 +147,15 @@ def save_training_result(
         "model_name": result.selected_name,
         "feature_scope": result.selected_feature_scope,
         "feature_columns": feature_columns,
+        "country_feature_columns": list(result.destination_feature_columns),
         "categorical_columns": list(result.final_features.categorical_columns),
         "numeric_columns": list(result.final_features.numeric_columns),
         "target_labels": list(result.target_labels),
+        "excluded_country_labels": ["NDF", "other"],
         "selected_best_iteration": result.selected_best_iteration,
+        "booking_model_file": booking_model_file,
+        "booking_model_family": "catboost",
+        "booking_best_iteration": result.booking_best_iteration,
         "feature_store_file": "feature_store.parquet",
         "feature_store_users": int(len(feature_store)),
         "session_vocabulary": (
@@ -165,6 +182,7 @@ class LoadedArtifact:
     directory: Path
     metadata: dict[str, Any]
     model: Any
+    booking_model: CatBoostClassifier
     feature_store: pd.DataFrame
 
 
@@ -189,6 +207,11 @@ def load_artifact(directory: str | Path) -> LoadedArtifact:
         model.load_model(model_path)
     else:
         model = joblib.load(model_path)
+    booking_model_path = source / metadata["booking_model_file"]
+    if not booking_model_path.is_file():
+        raise DataValidationError(f"Missing booking model artifact: {booking_model_path}")
+    booking_model = CatBoostClassifier()
+    booking_model.load_model(booking_model_path)
 
     feature_path = source / metadata["feature_store_file"]
     if not feature_path.is_file():
@@ -201,5 +224,6 @@ def load_artifact(directory: str | Path) -> LoadedArtifact:
         raise DataValidationError("Feature lookup has blank or duplicate user IDs")
     store[ID_COLUMN] = store[ID_COLUMN].astype(str)
     store = store.set_index(ID_COLUMN, drop=True)
-    return LoadedArtifact(source, metadata, model, store)
-
+    if {"NDF", "other"}.intersection(metadata["target_labels"]):
+        raise DataValidationError("Country artifact cannot expose NDF or other as target labels")
+    return LoadedArtifact(source, metadata, model, booking_model, store)
