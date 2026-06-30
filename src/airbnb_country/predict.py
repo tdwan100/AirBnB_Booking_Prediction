@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+from threading import Lock
 from typing import Any, Iterable
 
 import numpy as np
@@ -18,6 +19,8 @@ class ArtifactPredictor:
 
     def __init__(self, artifact: LoadedArtifact) -> None:
         self.artifact = artifact
+        self._known_users = set(artifact.feature_store.index)
+        self._prediction_lock = Lock()
 
     @classmethod
     def from_directory(cls, directory: str | Path) -> ArtifactPredictor:
@@ -37,7 +40,7 @@ class ArtifactPredictor:
         return str(self.artifact.feature_store.index[0])
 
     def _probabilities(self, user_ids: list[str]) -> tuple[np.ndarray, np.ndarray]:
-        unknown = sorted(set(user_ids) - set(self.artifact.feature_store.index))
+        unknown = sorted(set(user_ids) - self._known_users)
         if unknown:
             examples = unknown[:3]
             raise KeyError(f"Unknown user_id values: {examples}")
@@ -46,10 +49,11 @@ class ArtifactPredictor:
             self.artifact.metadata["feature_columns"],
         ]
         family = self.artifact.metadata["model_family"]
-        if family == "frequency":
-            probabilities = self.artifact.model.predict_proba(len(features))
-        else:
-            probabilities = self.artifact.model.predict_proba(features)
+        with self._prediction_lock:
+            if family == "frequency":
+                probabilities = self.artifact.model.predict_proba(len(features))
+            else:
+                probabilities = self.artifact.model.predict_proba(features)
         classes = np.asarray(self.artifact.metadata["target_labels"], dtype=str)
         matrix = np.asarray(probabilities, dtype=float)
         if matrix.shape != (len(user_ids), len(classes)):
@@ -125,4 +129,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-
