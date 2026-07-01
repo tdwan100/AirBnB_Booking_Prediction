@@ -18,12 +18,16 @@ feature lookup supports the assignment's ID-only request contract. The model
 uses 24 account, signup, affiliate, device, browser, age, and calendar fields.
 Target, booking date, ID-as-feature, and sessions are excluded. Sessions have
 no event timestamp, so their availability at signup cannot be established.
+Training is a rerunnable offline job; the API loads a versioned artifact rather
+than retraining whenever the server starts.
 
 Model selection uses four expanding temporal folds covering February–May
 2014. Architecture, iteration count, and temperature calibration are frozen
 before the 15,746-user June cohort is evaluated. Candidates include frequency
 and SGD baselines plus depth-6/depth-8 CatBoost. Three seeds, 300 bootstrap
 resamples, calibration, feature ablations, and subgroup audits test stability.
+June is used because it is the latest account-creation month in the dataset,
+not because June has special business meaning.
 
 ## June evidence
 

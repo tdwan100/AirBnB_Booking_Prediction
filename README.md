@@ -6,7 +6,9 @@ artifact-backed inference.
 
 Start with the [one-page model report](REPORT.md). Detailed methodology,
 plots, class-level results, and rejected experiments are in the
-[technical appendix](reports/APPENDIX.md).
+[technical appendix](reports/APPENDIX.md). A plain-language, end-to-end
+walkthrough and interview question bank is in the
+[presentation guide](PRESENTATION_GUIDE.md).
 
 ## Bottom line
 
@@ -32,7 +34,7 @@ not force non-US predictions to create cosmetic diversity.
 | Data analysis | Reproducible EDA in `src/airbnb_country/eda.py`; generated evidence in `reports/eda/` |
 | Preprocessing and features | Leakage-safe account features in `features.py`; age cleaning, category normalization, and calendar features |
 | Model development | Frequency and SGD baselines; direct, booking, and conditional-country CatBoost models; feature ablations |
-| Validation | Four expanding temporal folds for selection and calibration; untouched June final cohort; bootstrap intervals and seed sensitivity |
+| Validation | Four expanding temporal folds for selection and calibration; June held out from the redesigned selection path; bootstrap intervals and seed sensitivity |
 | Inference | Versioned CatBoost artifacts and target-free feature lookup in `artifacts/final/` |
 | Backend | FastAPI endpoints for health, evidence, sample lookup, and prediction |
 | Frontend | Responsive local prediction dashboard served by FastAPI |
@@ -137,6 +139,10 @@ Model choices were made on four expanding validation months
 after architecture, iteration count, and calibration are frozen. The primary
 selection metric is rolling log loss, with NDCG@5 as the tie-breaker.
 
+June is not a special modeling month. It is simply the latest complete
+account-creation month in the supplied data, so it serves as the final
+chronological cohort after the February–May development folds.
+
 Measured iterations include:
 
 - Frequency and SGD logistic baselines.
@@ -161,6 +167,34 @@ Measured iterations include:
 
 Full intervals, calibration, class recall, lift, seeds, and subgroup results
 are in `artifacts/final/metrics.json` and `reports/model/`.
+
+## Fresh-data lifecycle
+
+Training and serving are deliberately separate:
+
+```text
+New labeled CSVs → validate and train → versioned artifact → API loads artifact
+```
+
+To rebuild from a new delivery that follows the same schema:
+
+```powershell
+python -m airbnb_country.train `
+  --users path/to/train_users.csv `
+  --sessions path/to/sessions.csv `
+  --output artifacts/new-run `
+  --task-type auto
+
+$env:AIRBNB_ARTIFACT_DIR = "artifacts/new-run"
+python -m airbnb_country.api
+```
+
+The API does not retrain on startup. Retraining a roughly 30-minute model every
+time a web process restarts would be slow and unsafe. The current repository
+supports explicit re-ingestion and artifact generation, as allowed by the
+assignment, but does not include a scheduler, automatic quality gate, or
+automatic artifact promotion. Those would be required for a fully automated
+production MLOps pipeline.
 
 ## Reproduce training and reports
 
