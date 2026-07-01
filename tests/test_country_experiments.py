@@ -9,9 +9,11 @@ import pytest
 from airbnb_country.country_experiments import (
     ExperimentConfig,
     _encode_sequences,
+    _hierarchical_probabilities,
     _ranker_matrix,
     _select_for_holdout,
     _sequence_vocabulary,
+    run_selected_holdout,
 )
 from airbnb_country.creative_features import AFFINITY_COLUMNS, CountryAffinityEncoder
 from airbnb_country.data import TARGET_COLUMN
@@ -136,3 +138,36 @@ def test_candidate_affinities_are_finite() -> None:
 
     assert np.isfinite(transformed).all()
     assert np.count_nonzero(transformed[1]) == 0
+
+
+def test_hierarchical_probabilities_are_normalized() -> None:
+    class FakeModel:
+        def __init__(self, classes: list[str], probabilities: list[list[float]]) -> None:
+            self.classes_ = np.asarray(classes)
+            self._probabilities = np.asarray(probabilities)
+
+        def predict_proba(self, features: pd.DataFrame) -> np.ndarray:
+            return self._probabilities[: len(features)]
+
+    features = pd.DataFrame({"value": [1, 2]})
+    gate = FakeModel(["0", "1"], [[0.2, 0.8], [0.6, 0.4]])
+    expert = FakeModel(
+        ["FR", "IT"],
+        [[0.75, 0.25], [0.20, 0.80]],
+    )
+
+    probabilities, countries = _hierarchical_probabilities(
+        features,
+        gate,  # type: ignore[arg-type]
+        expert,  # type: ignore[arg-type]
+        bias=-1,
+    )
+
+    assert probabilities.shape == (2, len(countries))
+    assert np.allclose(probabilities.sum(axis=1), 1)
+    assert (probabilities >= 0).all()
+
+
+def test_selected_holdout_requires_a_recorded_may_run(tmp_path) -> None:
+    with pytest.raises(FileNotFoundError, match="May experiment suite"):
+        run_selected_holdout("users.csv", "sessions.csv", tmp_path)

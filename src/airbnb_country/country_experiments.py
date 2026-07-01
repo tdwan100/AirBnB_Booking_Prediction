@@ -105,6 +105,16 @@ class ExperimentConfig:
             raise ValueError(f"Experiment settings must be positive: {invalid}")
 
 
+@dataclass
+class _PreparedExperiments:
+    users: pd.DataFrame
+    temporal_split: SplitIndices
+    country_split: SplitIndices
+    creative_features: FeatureSet
+    texts: pd.Series
+    sequence: SequenceRepresentation
+
+
 def _filter_split(split: SplitIndices, eligible: pd.Index) -> SplitIndices:
     return SplitIndices(
         train=split.train[split.train.isin(eligible)],
@@ -155,6 +165,52 @@ def _select_for_holdout(
     if selected["metrics"]["macro_f1"] < baseline_metrics["macro_f1"] + 0.01:
         return None
     return str(selected["name"])
+
+
+def _prepare_experiments(
+    users_path: str | Path,
+    sessions_path: str | Path,
+    config: ExperimentConfig,
+) -> _PreparedExperiments:
+    users = load_users(users_path)
+    temporal_split = chronological_split(users)
+    country_index = users.index[users[TARGET_COLUMN].isin(SPECIFIC_COUNTRIES)]
+    country_split = _filter_split(temporal_split, country_index)
+    LOGGER.info("Country experiment split: %s", country_split.counts())
+
+    account = build_account_features(users)
+    vocabulary = learn_session_vocabulary(
+        sessions_path,
+        users.loc[temporal_split.train, "id"],
+        top_k=config.top_k_categories,
+    )
+    session_features = aggregate_sessions(sessions_path, users["id"], vocabulary)
+    combined = combine_account_and_sessions(users["id"], account, session_features)
+
+    LOGGER.info("Building ordered session documents and embeddings")
+    texts = load_ordered_session_text(
+        sessions_path,
+        users["id"],
+        max_events=config.max_session_events,
+    )
+    sequence = fit_sequence_representation(
+        texts,
+        temporal_split.train,
+        max_features=config.sequence_features,
+        n_components=config.sequence_components,
+        n_clusters=config.sequence_clusters,
+        min_df=5,
+        random_seed=config.random_seed,
+    )
+    creative = _build_creative_feature_set(combined, sequence)
+    return _PreparedExperiments(
+        users,
+        temporal_split,
+        country_split,
+        creative,
+        texts,
+        sequence,
+    )
 
 
 def _build_creative_feature_set(
@@ -330,14 +386,12 @@ def _country_probability_column(model: CatBoostClassifier, positive: str) -> int
     return int(positions[0])
 
 
-def _run_hierarchical(
+def _fit_hierarchical(
     features: FeatureSet,
     users: pd.DataFrame,
     split: SplitIndices,
-    baseline_metrics: dict[str, float],
     config: ExperimentConfig,
-) -> dict[str, Any]:
-    started = perf_counter()
+) -> tuple[CatBoostClassifier, CatBoostClassifier]:
     gate_targets = users[TARGET_COLUMN].eq("US").astype(int)
     gate = CatBoostClassifier(
         iterations=config.catboost_iterations,
@@ -383,26 +437,53 @@ def _run_hierarchical(
         use_best_model=True,
         verbose=False,
     )
+    return gate, expert
 
-    gate_probabilities = gate.predict_proba(features.frame.loc[split.tune])[
+
+def _hierarchical_probabilities(
+    features: pd.DataFrame,
+    gate: CatBoostClassifier,
+    expert: CatBoostClassifier,
+    bias: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    gate_probabilities = gate.predict_proba(features)[
         :, _country_probability_column(gate, "1")
     ]
-    expert_probabilities = expert.predict_proba(features.frame.loc[split.tune])
+    expert_probabilities = expert.predict_proba(features)
     countries = np.asarray(SPECIFIC_COUNTRIES)
     expert_classes = np.asarray(expert.classes_).astype(str)
     us_position = int(np.flatnonzero(countries == "US")[0])
+    adjusted_us = expit(logit(np.clip(gate_probabilities, 1e-6, 1 - 1e-6)) + bias)
+    probabilities = np.zeros((len(features), len(countries)), dtype=float)
+    probabilities[:, us_position] = adjusted_us
+    for expert_index, country in enumerate(expert_classes):
+        country_position = int(np.flatnonzero(countries == country)[0])
+        probabilities[:, country_position] = (
+            1 - adjusted_us
+        ) * expert_probabilities[:, expert_index]
+    probabilities /= probabilities.sum(axis=1, keepdims=True)
+    return probabilities, countries
+
+
+def _select_hierarchical_bias(
+    features: FeatureSet,
+    users: pd.DataFrame,
+    split: SplitIndices,
+    gate: CatBoostClassifier,
+    expert: CatBoostClassifier,
+    baseline_metrics: dict[str, float],
+) -> tuple[float, np.ndarray, list[dict[str, Any]]]:
+    countries = np.asarray(SPECIFIC_COUNTRIES)
 
     bias_trials: list[dict[str, Any]] = []
     selected: tuple[float, dict[str, Any], np.ndarray] | None = None
     for bias in np.linspace(-3.0, 0.5, 29):
-        adjusted_us = expit(logit(np.clip(gate_probabilities, 1e-6, 1 - 1e-6)) + bias)
-        probabilities = np.zeros((len(split.tune), len(countries)), dtype=float)
-        probabilities[:, us_position] = adjusted_us
-        for expert_index, country in enumerate(expert_classes):
-            country_position = int(np.flatnonzero(countries == country)[0])
-            probabilities[:, country_position] = (
-                1 - adjusted_us
-            ) * expert_probabilities[:, expert_index]
+        probabilities, _ = _hierarchical_probabilities(
+            features.frame.loc[split.tune],
+            gate,
+            expert,
+            float(bias),
+        )
         metrics = evaluate_probabilities(
             users.loc[split.tune, TARGET_COLUMN],
             probabilities,
@@ -423,9 +504,35 @@ def _run_hierarchical(
 
     if selected is None:
         selected_bias = 0.0
-        selected_probabilities = probabilities
+        selected_probabilities, _ = _hierarchical_probabilities(
+            features.frame.loc[split.tune],
+            gate,
+            expert,
+            selected_bias,
+        )
     else:
         selected_bias, _, selected_probabilities = selected
+    return selected_bias, selected_probabilities, bias_trials
+
+
+def _run_hierarchical(
+    features: FeatureSet,
+    users: pd.DataFrame,
+    split: SplitIndices,
+    baseline_metrics: dict[str, float],
+    config: ExperimentConfig,
+) -> dict[str, Any]:
+    started = perf_counter()
+    gate, expert = _fit_hierarchical(features, users, split, config)
+    selected_bias, selected_probabilities, bias_trials = _select_hierarchical_bias(
+        features,
+        users,
+        split,
+        gate,
+        expert,
+        baseline_metrics,
+    )
+    countries = np.asarray(SPECIFIC_COUNTRIES)
     selected_metrics = evaluate_probabilities(
         users.loc[split.tune, TARGET_COLUMN],
         selected_probabilities,
@@ -712,37 +819,13 @@ def run_experiments(
     destination = Path(output_dir)
     destination.mkdir(parents=True, exist_ok=True)
 
-    users = load_users(users_path)
-    temporal_split = chronological_split(users)
-    country_index = users.index[users[TARGET_COLUMN].isin(SPECIFIC_COUNTRIES)]
-    split = _filter_split(temporal_split, country_index)
-    LOGGER.info("Country experiment split: %s", split.counts())
-
-    account = build_account_features(users)
-    vocabulary = learn_session_vocabulary(
-        sessions_path,
-        users.loc[temporal_split.train, "id"],
-        top_k=resolved.top_k_categories,
-    )
-    session_features = aggregate_sessions(sessions_path, users["id"], vocabulary)
-    combined = combine_account_and_sessions(users["id"], account, session_features)
-
-    LOGGER.info("Building ordered session documents and embeddings")
-    texts = load_ordered_session_text(
-        sessions_path,
-        users["id"],
-        max_events=resolved.max_session_events,
-    )
-    sequence = fit_sequence_representation(
-        texts,
-        temporal_split.train,
-        max_features=resolved.sequence_features,
-        n_components=resolved.sequence_components,
-        n_clusters=resolved.sequence_clusters,
-        min_df=5,
-        random_seed=resolved.random_seed,
-    )
-    creative = _build_creative_feature_set(combined, sequence)
+    prepared = _prepare_experiments(users_path, sessions_path, resolved)
+    users = prepared.users
+    temporal_split = prepared.temporal_split
+    split = prepared.country_split
+    texts = prepared.texts
+    sequence = prepared.sequence
+    creative = prepared.creative_features
     groups = build_affinity_groups(users, sequence.clusters)
     affinity = CountryAffinityEncoder.fit(
         groups,
@@ -844,6 +927,146 @@ def run_experiments(
     return payload
 
 
+def run_selected_holdout(
+    users_path: str | Path,
+    sessions_path: str | Path,
+    output_dir: str | Path,
+) -> dict[str, Any]:
+    """Evaluate the May-selected hierarchy once on June without reselection."""
+
+    destination = Path(output_dir)
+    selection_path = destination / "creative_metrics.json"
+    if not selection_path.is_file():
+        raise FileNotFoundError(
+            "Run the May experiment suite before requesting selected holdout evaluation"
+        )
+    selection = json.loads(selection_path.read_text(encoding="utf-8"))
+    selected_name = selection.get("selected_for_holdout")
+    expected_name = "hierarchical_us_non_us_catboost"
+    if selected_name != expected_name:
+        raise ValueError(
+            f"May selection was {selected_name!r}; only {expected_name!r} is supported"
+        )
+    config = ExperimentConfig(**selection["config"])
+    selected_record = next(
+        experiment
+        for experiment in selection["experiments"]
+        if experiment["name"] == selected_name
+    )
+    selected_bias = float(selected_record["selected_gate_logit_bias"])
+
+    prepared = _prepare_experiments(users_path, sessions_path, config)
+    users = prepared.users
+    split = prepared.country_split
+    features = prepared.creative_features
+
+    baseline_model = FrequencyBaseline().fit(users.loc[split.train, TARGET_COLUMN])
+    baseline_tune_probabilities = baseline_model.predict_proba(len(split.tune))
+    baseline_tune_metrics = evaluate_probabilities(
+        users.loc[split.tune, TARGET_COLUMN],
+        baseline_tune_probabilities,
+        baseline_model.classes_,
+    )
+
+    started = perf_counter()
+    gate, expert = _fit_hierarchical(features, users, split, config)
+    tune_probabilities, countries = _hierarchical_probabilities(
+        features.frame.loc[split.tune],
+        gate,
+        expert,
+        selected_bias,
+    )
+    reproduced_tune_metrics = evaluate_probabilities(
+        users.loc[split.tune, TARGET_COLUMN],
+        tune_probabilities,
+        countries,
+    )
+    holdout_probabilities, _ = _hierarchical_probabilities(
+        features.frame.loc[split.holdout],
+        gate,
+        expert,
+        selected_bias,
+    )
+    holdout_metrics = evaluate_probabilities(
+        users.loc[split.holdout, TARGET_COLUMN],
+        holdout_probabilities,
+        countries,
+    )
+    baseline_holdout_probabilities = baseline_model.predict_proba(len(split.holdout))
+    baseline_holdout_metrics = evaluate_probabilities(
+        users.loc[split.holdout, TARGET_COLUMN],
+        baseline_holdout_probabilities,
+        baseline_model.classes_,
+    )
+    baseline_compact = compact_metrics(baseline_holdout_metrics)
+    candidate_compact = compact_metrics(holdout_metrics)
+    clears_guardrails = (
+        candidate_compact["macro_f1"] >= baseline_compact["macro_f1"] + 0.01
+        and candidate_compact["ndcg_at_5"] >= baseline_compact["ndcg_at_5"] - 0.01
+        and candidate_compact["top_1_accuracy"]
+        >= baseline_compact["top_1_accuracy"] - 0.05
+    )
+
+    gate.save_model(destination / "hierarchical_gate.cbm")
+    expert.save_model(destination / "hierarchical_non_us_expert.cbm")
+    payload = {
+        "evaluation_protocol": {
+            "model_selected_on": "May 2014",
+            "holdout_evaluated_on": "June 2014",
+            "selection_frozen_before_holdout": True,
+            "selected_model": selected_name,
+            "selected_gate_logit_bias": selected_bias,
+        },
+        "split_counts": split.counts(),
+        "duration_seconds": round(perf_counter() - started, 3),
+        "baseline": {
+            "tuning": _diagnostics(
+                baseline_tune_metrics,
+                baseline_tune_probabilities,
+                np.asarray(baseline_model.classes_),
+            ),
+            "holdout": _diagnostics(
+                baseline_holdout_metrics,
+                baseline_holdout_probabilities,
+                np.asarray(baseline_model.classes_),
+            ),
+        },
+        "selected_model": {
+            "tuning_reproduction": _diagnostics(
+                reproduced_tune_metrics,
+                tune_probabilities,
+                countries,
+            ),
+            "holdout": _diagnostics(
+                holdout_metrics,
+                holdout_probabilities,
+                countries,
+            ),
+            "gate_best_iteration": int(gate.get_best_iteration() + 1),
+            "expert_best_iteration": int(expert.get_best_iteration() + 1),
+        },
+        "holdout_guardrails": {
+            "minimum_macro_f1_gain": 0.01,
+            "maximum_ndcg_at_5_drop": 0.01,
+            "maximum_top_1_accuracy_drop": 0.05,
+            "cleared": clears_guardrails,
+        },
+        "model_artifacts": {
+            "gate": "hierarchical_gate.cbm",
+            "non_us_expert": "hierarchical_non_us_expert.cbm",
+            "preprocessing": (
+                "Rebuild account, session aggregate, and train-scoped sequence "
+                "features with the recorded experiment configuration."
+            ),
+        },
+    }
+    (destination / "selected_holdout_metrics.json").write_text(
+        json.dumps(payload, indent=2, sort_keys=True),
+        encoding="utf-8",
+    )
+    return payload
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--users", type=Path, required=True)
@@ -852,6 +1075,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--ranker-estimators", type=int, default=300)
     parser.add_argument("--catboost-iterations", type=int, default=75)
     parser.add_argument("--torch-epochs", type=int, default=4)
+    parser.add_argument(
+        "--selected-holdout",
+        action="store_true",
+        help="Evaluate the already recorded May-selected hierarchy once on June",
+    )
     return parser
 
 
@@ -861,32 +1089,39 @@ def main() -> None:
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
-    payload = run_experiments(
-        args.users,
-        args.sessions,
-        args.output,
-        ExperimentConfig(
-            ranker_estimators=args.ranker_estimators,
-            catboost_iterations=args.catboost_iterations,
-            torch_epochs=args.torch_epochs,
-        ),
-    )
-    print(
-        json.dumps(
-            {
-                "output": str(args.output),
-                "selected_for_holdout": payload["selected_for_holdout"],
-                "experiments": [
-                    {
-                        "name": experiment["name"],
-                        "metrics": experiment.get("metrics"),
-                        "error": experiment.get("error"),
-                    }
-                    for experiment in payload["experiments"]
-                ],
-            },
-            indent=2,
+    if args.selected_holdout:
+        payload = run_selected_holdout(args.users, args.sessions, args.output)
+        summary = {
+            "output": str(args.output),
+            "selected_model": payload["evaluation_protocol"]["selected_model"],
+            "holdout_metrics": payload["selected_model"]["holdout"]["metrics"],
+            "holdout_guardrails": payload["holdout_guardrails"],
+        }
+    else:
+        payload = run_experiments(
+            args.users,
+            args.sessions,
+            args.output,
+            ExperimentConfig(
+                ranker_estimators=args.ranker_estimators,
+                catboost_iterations=args.catboost_iterations,
+                torch_epochs=args.torch_epochs,
+            ),
         )
+        summary = {
+            "output": str(args.output),
+            "selected_for_holdout": payload["selected_for_holdout"],
+            "experiments": [
+                {
+                    "name": experiment["name"],
+                    "metrics": experiment.get("metrics"),
+                    "error": experiment.get("error"),
+                }
+                for experiment in payload["experiments"]
+            ],
+        }
+    print(
+        json.dumps(summary, indent=2)
     )
 
 
