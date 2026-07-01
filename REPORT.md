@@ -1,64 +1,58 @@
 # First Airbnb Booking Country — Model Report
 
-## Objective and contract
+**Business conclusion.** The repository delivers the requested local
+frontend, backend, training pipeline, and country API. Booking propensity is a
+useful ranking signal, but the available signup data does not support useful
+top-1 destination personalization. The country endpoint is functional and
+honest about that limitation; it does not manufacture non-US predictions.
 
-At **account signup**, the service returns a named first-booking country over a
-**365-day horizon**, conditional on the user booking, plus booking propensity.
-It never returns `NDF` as a country. A direct 12-class model (ten countries,
-`NDF`, `other`) remains the primary offline benchmark so complete-funnel
-performance is measured honestly. All models use 24 account, signup,
-affiliate, device, browser, age, and calendar features. Booking date, labels,
-IDs, and untimestamped sessions are excluded.
+## Product and approach
 
-## Development and validation
+At account signup, the API accepts a known `user_id` and returns:
 
-EDA found 213,451 users, 58.35% `NDF`, US at 79.14% of named outcomes, 41.22%
-missing age, and session instrumentation changing from 0% before 2014 to
-93–99% afterward. Twenty-nine impossible booking-before-signup labels are
-excluded from fitting/evaluation.
+- a calibrated probability of booking within 365 days; and
+- a calibrated ranking over ten named destination countries.
 
-Four expanding folds validate February–May 2014; June (15,746 users) is opened
-after architecture, iterations, scalar temperature calibration, and the
-argmax decision rule are frozen. Depth-6 CatBoost beat depth 8 on rolling log
-loss (1.00522 vs. 1.01028). Across seeds 17/42/97, rolling log-loss standard
-deviation is 0.000481. Three hundred bootstrap samples quantify final
-uncertainty. No class costs, balancing, or post-hoc country bias is applied.
+The responsive frontend uses the same artifact-backed API. A target-free
+feature lookup supports the assignment's ID-only request contract. The model
+uses 24 account, signup, affiliate, device, browser, age, and calendar fields.
+Target, booking date, ID-as-feature, and sessions are excluded. Sessions have
+no event timestamp, so their availability at signup cannot be established.
 
-## June results
+Model selection uses four expanding temporal folds covering February–May
+2014. Architecture, iteration count, and temperature calibration are frozen
+before the 15,746-user June cohort is evaluated. Candidates include frequency
+and SGD baselines plus depth-6/depth-8 CatBoost. Three seeds, 300 bootstrap
+resamples, calibration, feature ablations, and subgroup audits test stability.
 
-| Primary 12-class outcome | Accuracy | NDCG@5 | Macro-F1 | Log loss |
-|---|---:|---:|---:|---:|
-| Frequency | 0.623269 | 0.825444 | 0.063993 | 1.100070 |
-| **Signup CatBoost** | **0.661057** | **0.839368** | **0.106862** | **1.008262** |
+## June evidence
 
-Accuracy's 95% bootstrap interval is 0.6535–0.6688. The model materially beats
-frequency but top-1 predictions remain limited to `NDF` and `US`.
+| Task and metric | Baseline | Model | Assessment |
+|---|---:|---:|---|
+| Direct 12-class accuracy | 0.6233 | **0.6611** | Meaningful improvement |
+| Direct NDCG@5 | 0.8254 | **0.8394** | Modest improvement |
+| Booking ROC-AUC | 0.5000 | **0.7607** | Useful ranking signal |
+| Booking log loss | 0.6663 | **0.5589** | Better probabilities |
+| Named-country accuracy | **0.8000** | **0.8000** | No improvement |
+| Named-country log loss | **0.8915** | 0.9012 | Worse than frequency |
 
-The secondary booking model is useful: ROC-AUC 0.760674
-(95% CI 0.7531–0.7683), average precision 0.620283, log loss 0.558923, and
-top-decile lift 1.820. The conditional country CatBoost does **not** beat
-frequency probability quality (0.901198 vs. 0.891509 log loss) and both choose
-US for every top-1 row; it is retained as the business-facing ranking without
-the previous manual US/non-US bias.
+The direct model's accuracy 95% interval is 0.6535–0.6688. Booking ROC-AUC is
+0.7607 (95% CI 0.7531–0.7683), with Brier score 0.1893 and calibration error
+0.0158. The named-country model selects US for every June row because US is
+79.14% of named outcomes and signup fields contain little destination intent.
 
-Language is a regularized categorical input, not a location rule. French
-language raises the pre-June FR rate from 6.4% to 18.4%, but US remains 67.2%;
-Spanish raises ES from 2.8% to 8.4%, but US remains 73.0%. Manual language
-weights would overstate this signal. Rolling ablation retains language: removing
-it worsens log loss for all three tasks. Removing browser also worsens both
-destination tasks; its tiny booking-only gain is temporally inconsistent.
+## Run and next decision
 
-## Run and next steps
+```powershell
+python -m pip install -r requirements.txt
+python -m airbnb_country.api
+```
 
-Install with `python -m pip install -r requirements.txt`, run
-`python -m airbnb_country.api`, and open `http://127.0.0.1:8000`. Model
-`04fa3e091a6d` serves known IDs from a target-free signup-feature lookup.
-Training accepts `--task-type auto|CPU|GPU`; auto detected and successfully
-tested the local RTX 4070. The committed reviewed artifact used CPU.
+Open `http://127.0.0.1:8000`; API documentation is at `/docs`. The committed
+artifact serves the supplied 213,451 IDs. Unknown IDs return 404.
 
-The next priority is timestamped pre-booking destination intent—searched
-listing geography, filters, coordinates, and message/listing location—not
-additional model complexity. Production also needs a genuinely external
-future cohort, feature refresh for new IDs, business-cost thresholds, drift
-monitoring, and fairness review. Details are in the
-[technical appendix](reports/APPENDIX.md).
+The next investment should be timestamped pre-booking destination intent:
+search geography, listing coordinates, map viewport, filters, and message
+location. Production would also require new-user feature ingestion, external
+future-cohort validation, drift monitoring, and fairness review. Full evidence
+and rejected approaches are in the [technical appendix](reports/APPENDIX.md).
