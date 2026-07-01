@@ -26,6 +26,10 @@ dev = [
     "pytest-cov>=6,<7",
     "ruff>=0.9,<1",
 ]
+experiments = [
+    "lightgbm>=4.6,<5",
+    "torch>=2.7,<3",
+]
 
 [project.scripts]
 airbnb-eda = "airbnb_country.eda:main"
@@ -33,6 +37,7 @@ airbnb-train = "airbnb_country.train:main"
 airbnb-predict = "airbnb_country.predict:main"
 airbnb-api = "airbnb_country.api:main"
 airbnb-report-assets = "airbnb_country.reporting:main"
+airbnb-country-experiments = "airbnb_country.country_experiments:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -49,6 +54,11 @@ filterwarnings = [
 
 [tool.coverage.run]
 source = ["airbnb_country"]
+# The optional full-data experiment harness is integration-tested by executing
+# its recorded run; its reusable feature transformations retain unit coverage.
+omit = [
+    "*/country_experiments.py",
+]
 
 [tool.coverage.report]
 fail_under = 80
