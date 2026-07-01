@@ -1114,16 +1114,22 @@ def promote_selected_hierarchy(
         min_df=5,
         random_seed=config.random_seed,
     )
-    original_feature_columns = list(artifact.metadata["feature_columns"])
     booking_feature_columns = list(
-        artifact.metadata.get("booking_feature_columns", original_feature_columns)
+        artifact.metadata.get(
+            "booking_feature_columns",
+            artifact.metadata["feature_columns"],
+        )
     )
-    original_frame = artifact.feature_store.loc[user_ids, original_feature_columns].copy()
+    original_frame = artifact.feature_store.loc[user_ids, booking_feature_columns].copy()
     original_frame = original_frame.reset_index(drop=True)
     original_frame.index = users.index
     original_features = FeatureSet(
         original_frame,
-        tuple(artifact.metadata["categorical_columns"]),
+        tuple(
+            column
+            for column in artifact.metadata["categorical_columns"]
+            if column in booking_feature_columns
+        ),
     )
     creative = _build_creative_feature_set(original_features, sequence)
 
