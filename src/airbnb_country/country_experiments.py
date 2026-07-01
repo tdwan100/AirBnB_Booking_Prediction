@@ -1240,17 +1240,40 @@ def promote_selected_hierarchy(
 
     metrics_path = destination / "metrics.json"
     metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
-    metrics["previous_country_model"] = {
-        "name": metrics["selected_model"],
-        "tuning_metrics": metrics["selected_tuning_metrics"],
-        "holdout_metrics": metrics["selected_holdout_metrics"],
-    }
+    if metrics["selected_model"] != expected_name:
+        metrics["previous_country_model"] = {
+            "name": metrics["selected_model"],
+            "tuning_metrics": metrics["selected_tuning_metrics"],
+            "holdout_metrics": metrics["selected_holdout_metrics"],
+        }
+    elif metrics.get("previous_country_model", {}).get("name") == expected_name:
+        previous_name = "country_catboost_d6_lr08_l2_3"
+        previous_tuning = next(
+            experiment["metrics"]
+            for experiment in metrics["experiments"]
+            if experiment["name"] == previous_name
+        )
+        previous_holdout = next(
+            comparison["detailed_metrics"]
+            for comparison in metrics["holdout_comparisons"]
+            if comparison["name"] == previous_name
+        )
+        metrics["previous_country_model"] = {
+            "name": previous_name,
+            "tuning_metrics": previous_tuning,
+            "holdout_metrics": previous_holdout,
+        }
     creative_scopes = {
         "candidate_country_lambdarank": "account+sessions+sequence+affinities",
         "hierarchical_us_non_us_catboost": "account+sessions+sequence",
         "catboost_ordered_session_text": "account+sessions+ordered_session_text",
         "pytorch_journey_gru": "account+sessions+ordered_session_sequence",
     }
+    metrics["experiments"] = [
+        experiment
+        for experiment in metrics["experiments"]
+        if experiment["name"] not in creative_scopes
+    ]
     for experiment in metrics["experiments"]:
         experiment["selected"] = False
     for experiment in selection["experiments"]:
@@ -1279,6 +1302,11 @@ def promote_selected_hierarchy(
         "classes": selected_holdout["classes"],
         "confusion_matrix": selected_holdout["confusion_matrix"],
     }
+    metrics["holdout_comparisons"] = [
+        comparison
+        for comparison in metrics["holdout_comparisons"]
+        if comparison["name"] != expected_name
+    ]
     for comparison in metrics["holdout_comparisons"]:
         comparison["selected_on_tuning"] = False
     metrics["holdout_comparisons"].append(
