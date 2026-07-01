@@ -56,14 +56,71 @@ class ArtifactPredictor:
             :,
             self.artifact.metadata["country_feature_columns"],
         ]
+        booking_features = all_features.loc[
+            :,
+            self.artifact.metadata.get(
+                "booking_feature_columns",
+                self.artifact.metadata["feature_columns"],
+            ),
+        ]
         family = self.artifact.metadata["model_family"]
         with self._prediction_lock:
             if family == "frequency":
                 probabilities = self.artifact.model.predict_proba(len(country_features))
+            elif family == "hierarchical_catboost":
+                if self.artifact.country_expert is None:
+                    raise DataValidationError("Hierarchical artifact is missing its expert")
+                gate_matrix = np.asarray(
+                    self.artifact.model.predict_proba(country_features),
+                    dtype=float,
+                )
+                gate_classes = np.asarray(self.artifact.model.classes_).astype(str)
+                booked_positions = np.flatnonzero(gate_classes == "1")
+                if len(booked_positions) != 1:
+                    raise DataValidationError("Country gate does not expose the US class")
+                us_probability = np.clip(
+                    gate_matrix[:, booked_positions[0]],
+                    1e-6,
+                    1 - 1e-6,
+                )
+                gate_bias = float(self.artifact.metadata["country_gate_logit_bias"])
+                adjusted_us = 1 / (
+                    1
+                    + np.exp(
+                        -np.clip(
+                            np.log(us_probability / (1 - us_probability)) + gate_bias,
+                            -40,
+                            40,
+                        )
+                    )
+                )
+                classes = np.asarray(self.artifact.metadata["target_labels"], dtype=str)
+                probabilities = np.zeros((len(country_features), len(classes)), dtype=float)
+                us_position = np.flatnonzero(classes == "US")
+                if len(us_position) != 1:
+                    raise DataValidationError("Hierarchical target labels must include US")
+                probabilities[:, us_position[0]] = adjusted_us
+                expert_matrix = np.asarray(
+                    self.artifact.country_expert.predict_proba(country_features),
+                    dtype=float,
+                )
+                expert_classes = np.asarray(
+                    self.artifact.country_expert.classes_,
+                ).astype(str)
+                for expert_index, country in enumerate(expert_classes):
+                    positions = np.flatnonzero(classes == country)
+                    if len(positions) != 1:
+                        raise DataValidationError(
+                            f"Non-US expert exposes an unknown country: {country}"
+                        )
+                    probabilities[:, positions[0]] = (
+                        1 - adjusted_us
+                    ) * expert_matrix[:, expert_index]
+                probabilities /= probabilities.sum(axis=1, keepdims=True)
             else:
                 probabilities = self.artifact.model.predict_proba(country_features)
             booking_matrix = np.asarray(
-                self.artifact.booking_model.predict_proba(all_features),
+                self.artifact.booking_model.predict_proba(booking_features),
                 dtype=float,
             )
         classes = np.asarray(self.artifact.metadata["target_labels"], dtype=str)

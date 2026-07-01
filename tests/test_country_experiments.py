@@ -13,6 +13,7 @@ from airbnb_country.country_experiments import (
     _ranker_matrix,
     _select_for_holdout,
     _sequence_vocabulary,
+    promote_selected_hierarchy,
     run_selected_holdout,
 )
 from airbnb_country.creative_features import AFFINITY_COLUMNS, CountryAffinityEncoder
@@ -171,3 +172,13 @@ def test_hierarchical_probabilities_are_normalized() -> None:
 def test_selected_holdout_requires_a_recorded_may_run(tmp_path) -> None:
     with pytest.raises(FileNotFoundError, match="May experiment suite"):
         run_selected_holdout("users.csv", "sessions.csv", tmp_path)
+
+
+def test_promotion_requires_recorded_selection_and_holdout(tmp_path) -> None:
+    with pytest.raises(FileNotFoundError, match="May selection and June holdout"):
+        promote_selected_hierarchy(
+            "users.csv",
+            "sessions.csv",
+            tmp_path / "experiments",
+            tmp_path / "artifact",
+        )

@@ -147,6 +147,7 @@ def save_training_result(
         "model_name": result.selected_name,
         "feature_scope": result.selected_feature_scope,
         "feature_columns": feature_columns,
+        "booking_feature_columns": feature_columns,
         "country_feature_columns": list(result.destination_feature_columns),
         "categorical_columns": list(result.final_features.categorical_columns),
         "numeric_columns": list(result.final_features.numeric_columns),
@@ -184,6 +185,7 @@ class LoadedArtifact:
     model: Any
     booking_model: CatBoostClassifier
     feature_store: pd.DataFrame
+    country_expert: CatBoostClassifier | None = None
 
 
 def load_artifact(directory: str | Path) -> LoadedArtifact:
@@ -202,9 +204,16 @@ def load_artifact(directory: str | Path) -> LoadedArtifact:
     model_path = source / metadata["model_file"]
     if not model_path.is_file():
         raise DataValidationError(f"Missing model artifact: {model_path}")
-    if metadata["model_family"] == "catboost":
+    country_expert = None
+    if metadata["model_family"] in {"catboost", "hierarchical_catboost"}:
         model = CatBoostClassifier()
         model.load_model(model_path)
+        if metadata["model_family"] == "hierarchical_catboost":
+            expert_path = source / metadata["non_us_model_file"]
+            if not expert_path.is_file():
+                raise DataValidationError(f"Missing non-US expert artifact: {expert_path}")
+            country_expert = CatBoostClassifier()
+            country_expert.load_model(expert_path)
     else:
         model = joblib.load(model_path)
     booking_model_path = source / metadata["booking_model_file"]
@@ -226,4 +235,11 @@ def load_artifact(directory: str | Path) -> LoadedArtifact:
     store = store.set_index(ID_COLUMN, drop=True)
     if {"NDF", "other"}.intersection(metadata["target_labels"]):
         raise DataValidationError("Country artifact cannot expose NDF or other as target labels")
-    return LoadedArtifact(source, metadata, model, booking_model, store)
+    return LoadedArtifact(
+        source,
+        metadata,
+        model,
+        booking_model,
+        store,
+        country_expert,
+    )

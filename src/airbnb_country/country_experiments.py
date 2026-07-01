@@ -27,6 +27,7 @@ from torch import nn
 from torch.nn.utils.rnn import pack_padded_sequence
 from torch.utils.data import DataLoader, Dataset
 
+from airbnb_country.artifacts import _version_id, load_artifact
 from airbnb_country.baselines import FrequencyBaseline
 from airbnb_country.creative_features import (
     AFFINITY_COLUMNS,
@@ -136,6 +137,8 @@ def _diagnostics(
     return {
         "metrics": compact_metrics(metrics),
         "per_class": metrics["per_class"],
+        "classes": metrics["classes"],
+        "confusion_matrix": metrics["confusion_matrix"],
         "top_1_class_count": len(counts),
         "top_1_prediction_counts": counts,
     }
@@ -1067,6 +1070,239 @@ def run_selected_holdout(
     return payload
 
 
+def promote_selected_hierarchy(
+    users_path: str | Path,
+    sessions_path: str | Path,
+    experiment_dir: str | Path,
+    artifact_dir: str | Path,
+) -> dict[str, Any]:
+    """Refit the accepted hierarchy on all labels and update the serving bundle."""
+
+    experiments = Path(experiment_dir)
+    holdout_path = experiments / "selected_holdout_metrics.json"
+    selection_path = experiments / "creative_metrics.json"
+    if not holdout_path.is_file() or not selection_path.is_file():
+        raise FileNotFoundError(
+            "Promotion requires recorded May selection and June holdout evidence"
+        )
+    holdout = json.loads(holdout_path.read_text(encoding="utf-8"))
+    selection = json.loads(selection_path.read_text(encoding="utf-8"))
+    if not holdout["holdout_guardrails"]["cleared"]:
+        raise ValueError("The selected hierarchy did not clear holdout guardrails")
+    expected_name = "hierarchical_us_non_us_catboost"
+    if selection.get("selected_for_holdout") != expected_name:
+        raise ValueError("The recorded May selection is not the supported hierarchy")
+
+    artifact = load_artifact(artifact_dir)
+    users = load_users(users_path)
+    user_ids = users["id"].astype(str).tolist()
+    if user_ids != artifact.feature_store.index.astype(str).tolist():
+        raise ValueError("Serving lookup IDs do not align with the supplied users in row order")
+
+    config = ExperimentConfig(**selection["config"])
+    texts = load_ordered_session_text(
+        sessions_path,
+        users["id"],
+        max_events=config.max_session_events,
+    )
+    sequence = fit_sequence_representation(
+        texts,
+        users.index,
+        max_features=config.sequence_features,
+        n_components=config.sequence_components,
+        n_clusters=config.sequence_clusters,
+        min_df=5,
+        random_seed=config.random_seed,
+    )
+    original_feature_columns = list(artifact.metadata["feature_columns"])
+    booking_feature_columns = list(
+        artifact.metadata.get("booking_feature_columns", original_feature_columns)
+    )
+    original_frame = artifact.feature_store.loc[user_ids, original_feature_columns].copy()
+    original_frame = original_frame.reset_index(drop=True)
+    original_frame.index = users.index
+    original_features = FeatureSet(
+        original_frame,
+        tuple(artifact.metadata["categorical_columns"]),
+    )
+    creative = _build_creative_feature_set(original_features, sequence)
+
+    country_index = users.index[users[TARGET_COLUMN].isin(SPECIFIC_COUNTRIES)]
+    gate_iterations = int(holdout["selected_model"]["gate_best_iteration"])
+    expert_iterations = int(holdout["selected_model"]["expert_best_iteration"])
+    gate = CatBoostClassifier(
+        iterations=gate_iterations,
+        depth=6,
+        learning_rate=0.06,
+        loss_function="Logloss",
+        random_seed=config.random_seed,
+        allow_writing_files=False,
+        verbose=False,
+    )
+    gate.fit(
+        creative.frame.loc[country_index],
+        users.loc[country_index, TARGET_COLUMN].eq("US").astype(int),
+        cat_features=list(creative.categorical_columns),
+        verbose=False,
+    )
+    non_us_index = country_index[~users.loc[country_index, TARGET_COLUMN].eq("US")]
+    expert = CatBoostClassifier(
+        iterations=expert_iterations,
+        depth=6,
+        learning_rate=0.06,
+        loss_function="MultiClass",
+        random_seed=config.random_seed,
+        allow_writing_files=False,
+        verbose=False,
+    )
+    expert.fit(
+        creative.frame.loc[non_us_index],
+        users.loc[non_us_index, TARGET_COLUMN],
+        cat_features=list(creative.categorical_columns),
+        verbose=False,
+    )
+
+    destination = Path(artifact_dir)
+    gate_file = "hierarchical_gate.cbm"
+    expert_file = "hierarchical_non_us_expert.cbm"
+    gate.save_model(destination / gate_file)
+    expert.save_model(destination / expert_file)
+    feature_store = creative.frame.reset_index(drop=True).copy()
+    feature_store.insert(0, "id", users["id"].reset_index(drop=True))
+    temporary_store = destination / "feature_store.promoted.parquet"
+    feature_store.to_parquet(temporary_store, index=False, compression="zstd")
+    temporary_store.replace(destination / artifact.metadata["feature_store_file"])
+
+    metadata = dict(artifact.metadata)
+    metadata.update(
+        {
+            "model_family": "hierarchical_catboost",
+            "model_name": expected_name,
+            "model_file": gate_file,
+            "non_us_model_file": expert_file,
+            "country_gate_logit_bias": float(
+                holdout["evaluation_protocol"]["selected_gate_logit_bias"]
+            ),
+            "selected_best_iteration": gate_iterations,
+            "non_us_expert_best_iteration": expert_iterations,
+            "feature_scope": "account+sessions+ordered_session_sequence",
+            "feature_columns": list(creative.frame.columns),
+            "booking_feature_columns": booking_feature_columns,
+            "country_feature_columns": list(creative.frame.columns),
+            "categorical_columns": list(creative.categorical_columns),
+            "numeric_columns": list(creative.numeric_columns),
+            "sequence_preprocessing": {
+                **sequence_metadata(sequence),
+                "fit_scope": "all users after final holdout evaluation",
+                "serving_mode": "precomputed target-free feature lookup",
+            },
+        }
+    )
+    metadata["model_version"] = _version_id(
+        {
+            "model_name": expected_name,
+            "gate_iterations": gate_iterations,
+            "expert_iterations": expert_iterations,
+            "gate_logit_bias": metadata["country_gate_logit_bias"],
+            "feature_columns": metadata["feature_columns"],
+            "data_fingerprints": metadata["data_fingerprints"],
+        }
+    )
+    (destination / "metadata.json").write_text(
+        json.dumps(metadata, indent=2, sort_keys=True),
+        encoding="utf-8",
+    )
+
+    metrics_path = destination / "metrics.json"
+    metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
+    metrics["previous_country_model"] = {
+        "name": metrics["selected_model"],
+        "tuning_metrics": metrics["selected_tuning_metrics"],
+        "holdout_metrics": metrics["selected_holdout_metrics"],
+    }
+    creative_scopes = {
+        "candidate_country_lambdarank": "account+sessions+sequence+affinities",
+        "hierarchical_us_non_us_catboost": "account+sessions+sequence",
+        "catboost_ordered_session_text": "account+sessions+ordered_session_text",
+        "pytorch_journey_gru": "account+sessions+ordered_session_sequence",
+    }
+    for experiment in metrics["experiments"]:
+        experiment["selected"] = False
+    for experiment in selection["experiments"]:
+        if experiment["name"] == "country_frequency":
+            continue
+        record = dict(experiment)
+        record.update(
+            {
+                "feature_scope": creative_scopes[experiment["name"]],
+                "evaluation_split": "may_2014_specific_country_tuning",
+                "selected": experiment["name"] == expected_name,
+            }
+        )
+        metrics["experiments"].append(record)
+    selected_tuning = holdout["selected_model"]["tuning_reproduction"]
+    selected_holdout = holdout["selected_model"]["holdout"]
+    selected_tuning_full = {
+        **selected_tuning["metrics"],
+        "per_class": selected_tuning["per_class"],
+        "classes": selected_tuning["classes"],
+        "confusion_matrix": selected_tuning["confusion_matrix"],
+    }
+    selected_holdout_full = {
+        **selected_holdout["metrics"],
+        "per_class": selected_holdout["per_class"],
+        "classes": selected_holdout["classes"],
+        "confusion_matrix": selected_holdout["confusion_matrix"],
+    }
+    for comparison in metrics["holdout_comparisons"]:
+        comparison["selected_on_tuning"] = False
+    metrics["holdout_comparisons"].append(
+        {
+            "name": expected_name,
+            "family": "catboost_mixture_of_experts",
+            "feature_scope": "account+sessions+sequence",
+            "evaluation_split": "june_2014_specific_country_holdout",
+            "duration_seconds": holdout["duration_seconds"],
+            "best_iteration": gate_iterations,
+            "metrics": selected_holdout["metrics"],
+            "detailed_metrics": selected_holdout_full,
+            "selected_on_tuning": True,
+        }
+    )
+    metrics.update(
+        {
+            "selection_metric": "macro_f1_with_ndcg_and_accuracy_guardrails",
+            "selection_tie_breaker": "ndcg_at_5",
+            "selected_model": expected_name,
+            "selected_tuning_metrics": selected_tuning_full,
+            "selected_holdout_metrics": selected_holdout_full,
+            "creative_selection_policy": selection["selection_policy"],
+            "creative_experiments": selection["experiments"],
+            "creative_holdout_guardrails": holdout["holdout_guardrails"],
+        }
+    )
+    metrics_path.write_text(
+        json.dumps(metrics, indent=2, sort_keys=True),
+        encoding="utf-8",
+    )
+
+    run_config_path = destination / "run_config.json"
+    run_config = json.loads(run_config_path.read_text(encoding="utf-8"))
+    run_config["creative_country_promotion"] = {
+        "configuration": asdict(config),
+        "gate_iterations": gate_iterations,
+        "expert_iterations": expert_iterations,
+        "gate_logit_bias": metadata["country_gate_logit_bias"],
+        "selection_evidence": str(selection_path),
+        "holdout_evidence": str(holdout_path),
+    }
+    run_config_path.write_text(
+        json.dumps(run_config, indent=2, sort_keys=True),
+        encoding="utf-8",
+    )
+    return metadata
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--users", type=Path, required=True)
@@ -1080,6 +1316,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Evaluate the already recorded May-selected hierarchy once on June",
     )
+    parser.add_argument(
+        "--promote-artifact",
+        type=Path,
+        help="Refit the accepted hierarchy and update this serving artifact directory",
+    )
     return parser
 
 
@@ -1089,7 +1330,19 @@ def main() -> None:
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
-    if args.selected_holdout:
+    if args.promote_artifact is not None:
+        metadata = promote_selected_hierarchy(
+            args.users,
+            args.sessions,
+            args.output,
+            args.promote_artifact,
+        )
+        summary = {
+            "artifact": str(args.promote_artifact),
+            "model_name": metadata["model_name"],
+            "model_version": metadata["model_version"],
+        }
+    elif args.selected_holdout:
         payload = run_selected_holdout(args.users, args.sessions, args.output)
         summary = {
             "output": str(args.output),

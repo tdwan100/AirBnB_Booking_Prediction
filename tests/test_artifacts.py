@@ -2,10 +2,11 @@ import json
 import shutil
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 
-from airbnb_country.artifacts import load_artifact
+from airbnb_country.artifacts import LoadedArtifact, load_artifact
 from airbnb_country.data import DataValidationError
 from airbnb_country.predict import ArtifactPredictor
 
@@ -70,3 +71,45 @@ def test_artifact_rejects_incompatible_schema(artifact_dir: Path, tmp_path: Path
 
     with pytest.raises(DataValidationError, match="Unsupported artifact schema version"):
         load_artifact(incompatible)
+
+
+def test_predictor_supports_hierarchical_country_artifacts(tmp_path: Path) -> None:
+    class FakeModel:
+        def __init__(self, classes: list[object], probabilities: list[list[float]]) -> None:
+            self.classes_ = np.asarray(classes)
+            self._probabilities = np.asarray(probabilities)
+
+        def predict_proba(self, features: pd.DataFrame) -> np.ndarray:
+            return self._probabilities[: len(features)]
+
+    metadata = {
+        "model_version": "hierarchy-test",
+        "model_family": "hierarchical_catboost",
+        "feature_columns": ["booking_feature", "country_feature"],
+        "booking_feature_columns": ["booking_feature"],
+        "country_feature_columns": ["country_feature"],
+        "country_gate_logit_bias": -2.0,
+        "target_labels": ["FR", "IT", "US"],
+    }
+    artifact = LoadedArtifact(
+        tmp_path,
+        metadata,
+        FakeModel([0, 1], [[0.2, 0.8]]),
+        FakeModel([0, 1], [[0.7, 0.3]]),
+        pd.DataFrame(
+            {"booking_feature": [1.0], "country_feature": [2.0]},
+            index=["user_1"],
+        ),
+        FakeModel(["FR", "IT"], [[0.75, 0.25]]),
+    )
+
+    record = ArtifactPredictor(artifact).predict_records(["user_1"])[0]
+    probabilities = {
+        item["country"]: item["probability"]
+        for item in record["country_ranking"]
+    }
+
+    assert record["booking_probability"] == pytest.approx(0.3)
+    assert record["predicted_country"] == "FR"
+    assert sum(probabilities.values()) == pytest.approx(1.0)
+    assert probabilities["FR"] > probabilities["US"] > probabilities["IT"]
