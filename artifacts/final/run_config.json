@@ -1,4 +1,24 @@
 {
+  "creative_country_promotion": {
+    "configuration": {
+      "catboost_iterations": 75,
+      "max_session_events": 500,
+      "random_seed": 42,
+      "ranker_estimators": 300,
+      "sequence_clusters": 24,
+      "sequence_components": 32,
+      "sequence_features": 4000,
+      "top_k_categories": 25,
+      "torch_epochs": 4,
+      "torch_max_tokens": 120,
+      "torch_vocabulary": 1000
+    },
+    "expert_iterations": 66,
+    "gate_iterations": 75,
+    "gate_logit_bias": -2.0,
+    "holdout_evidence": "artifacts\\creative\\selected_holdout_metrics.json",
+    "selection_evidence": "artifacts\\creative\\creative_metrics.json"
+  },
   "inputs": {
     "sessions": {
       "path": "data\\sessions.csv",
