@@ -240,6 +240,7 @@ def save_training_result(
 class LoadedArtifact:
     directory: Path
     metadata: dict[str, Any]
+    metrics: dict[str, Any]
     model: CatBoostClassifier
     booking_model: CatBoostClassifier
     country_model: CatBoostClassifier
@@ -270,6 +271,11 @@ def load_artifact(directory: str | Path) -> LoadedArtifact:
         raise DataValidationError("Serving artifact is not a signup-time model")
     if metadata.get("session_features_used"):
         raise DataValidationError("Signup artifact cannot depend on session features")
+
+    metrics_path = source / "metrics.json"
+    if not metrics_path.is_file():
+        raise DataValidationError(f"Missing artifact metrics: {metrics_path}")
+    metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
 
     model = _load_catboost(source / metadata["model_file"], "primary model")
     booking_model = _load_catboost(
@@ -308,6 +314,7 @@ def load_artifact(directory: str | Path) -> LoadedArtifact:
     return LoadedArtifact(
         source,
         metadata,
+        metrics,
         model,
         booking_model,
         country_model,

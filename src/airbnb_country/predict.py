@@ -55,6 +55,25 @@ class ArtifactPredictor:
     def user_count(self) -> int:
         return len(self.artifact.feature_store)
 
+    def model_evidence(self) -> dict[str, Any]:
+        """Return evaluation evidence loaded from the persisted model bundle."""
+
+        metrics = self.artifact.metrics
+        booking = metrics["booking_holdout"]["catboost"]
+        primary = metrics["selected_holdout_metrics"]
+        return {
+            "model_version": self.model_version,
+            "final_holdout": str(metrics["final_holdout_split"]),
+            "rolling_fold_count": len(metrics["rolling_folds"]),
+            "primary_ndcg_at_5": float(primary["ndcg_at_5"]),
+            "booking_roc_auc": float(booking["roc_auc"]),
+            "booking_brier_score": float(booking["brier_score"]),
+            "booking_log_loss": float(booking["log_loss"]),
+            "booking_expected_calibration_error": float(
+                booking["expected_calibration_error"]
+            ),
+        }
+
     def sample_user_id(self) -> str:
         if self.artifact.feature_store.empty:
             raise DataValidationError("Feature lookup contains no users")

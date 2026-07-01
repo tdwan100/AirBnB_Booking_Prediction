@@ -48,16 +48,6 @@ function setBusy(isBusy) {
   predictButtonLabel.textContent = isBusy ? "Scoring…" : "Predict";
 }
 
-function bookingDescription(probability) {
-  if (probability >= 0.65) {
-    return "Higher signup-time propensity to complete a booking.";
-  }
-  if (probability >= 0.4) {
-    return "Moderate signup-time propensity to complete a booking.";
-  }
-  return "Lower signup-time propensity; country rank is still conditional.";
-}
-
 function makeRankingRow(item, index) {
   const row = document.createElement("li");
   row.className = "ranking-item";
@@ -108,7 +98,7 @@ function renderPrediction(payload) {
   document.querySelector("#booking-probability").textContent =
     formatProbability(bookingProbability);
   document.querySelector("#booking-copy").textContent =
-    bookingDescription(bookingProbability);
+    `Calibrated estimate learned from supplied booking outcomes over ${payload.outcome_horizon_days} days.`;
   document.querySelector("#model-version").textContent =
     `model ${payload.model_version}`;
   bookingGauge.style.setProperty(
@@ -161,7 +151,7 @@ form.addEventListener("submit", (event) => {
   event.preventDefault();
   const userId = userIdInput.value.trim();
   if (!userId) {
-    setMessage("Enter a user ID or load a demo user.", "error");
+    setMessage("Enter a user ID or load a dataset user.", "error");
     userIdInput.focus();
     return;
   }
@@ -170,18 +160,18 @@ form.addEventListener("submit", (event) => {
 
 sampleButton.addEventListener("click", async () => {
   setBusy(true);
-  setMessage("Loading a demo user…");
+  setMessage("Loading a user from the supplied dataset…");
   try {
     const response = await fetch("/api/sample-user");
     if (!response.ok) {
-      throw new Error("A demo user is not available.");
+      throw new Error("A dataset user is not available.");
     }
     const payload = await response.json();
     userIdInput.value = payload.user_id;
     setBusy(false);
     await requestPrediction(payload.user_id);
   } catch (error) {
-    setMessage(error.message || "Could not load a demo user.", "error");
+    setMessage(error.message || "Could not load a dataset user.", "error");
     setBusy(false);
   }
 });
@@ -211,4 +201,29 @@ async function checkHealth() {
   }
 }
 
+async function loadModelEvidence() {
+  const ndcg = document.querySelector("#evidence-ndcg");
+  const bookingAuc = document.querySelector("#evidence-booking-auc");
+  const folds = document.querySelector("#evidence-folds");
+  try {
+    const response = await fetch("/api/model-evidence");
+    if (!response.ok) {
+      throw new Error("Model evidence unavailable");
+    }
+    const payload = await response.json();
+    ndcg.textContent = payload.primary_ndcg_at_5.toFixed(3);
+    bookingAuc.textContent = payload.booking_roc_auc.toFixed(3);
+    folds.textContent = `${payload.rolling_fold_count} folds`;
+    document.querySelector("#evidence-holdout-primary").textContent =
+      payload.final_holdout;
+    document.querySelector("#evidence-holdout-booking").textContent =
+      payload.final_holdout;
+  } catch {
+    ndcg.textContent = "Unavailable";
+    bookingAuc.textContent = "Unavailable";
+    folds.textContent = "Unavailable";
+  }
+}
+
 checkHealth();
+loadModelEvidence();

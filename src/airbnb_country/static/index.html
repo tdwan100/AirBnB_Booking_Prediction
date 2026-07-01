@@ -109,7 +109,7 @@
             <div class="form-meta">
               <p id="input-help">Scores the target-free account lookup.</p>
               <button class="sample-button" id="sample-button" type="button">
-                Use a demo user
+                Load a dataset user
               </button>
             </div>
           </form>
@@ -128,7 +128,7 @@
               <span class="route-dot route-dot-end"></span>
             </div>
             <h3>Ready when you are</h3>
-            <p>Enter an ID or load a demo user to see the complete ranking.</p>
+            <p>Enter an ID or load a user from the supplied dataset.</p>
           </div>
 
           <div class="result-panel is-hidden" id="results" aria-live="polite">
@@ -179,8 +179,8 @@
               </div>
               <ol class="ranking-list" id="ranking-list"></ol>
               <p class="ranking-note">
-                Country probabilities are conditional on a named-country
-                booking. Language is an input signal, not a location rule.
+                These scores rank the ten supported destinations if this user
+                makes a booking.
               </p>
             </div>
 
@@ -195,21 +195,21 @@
         <article>
           <span>01</span>
           <div>
-            <strong>0.839</strong>
-            <p>June NDCG@5 for the direct outcome benchmark</p>
+            <strong id="evidence-ndcg">—</strong>
+            <p><span id="evidence-holdout-primary">Final holdout</span> NDCG@5 for the direct outcome benchmark</p>
           </div>
         </article>
         <article>
           <span>02</span>
           <div>
-            <strong>0.761</strong>
-            <p>June ROC-AUC for booking propensity</p>
+            <strong id="evidence-booking-auc">—</strong>
+            <p><span id="evidence-holdout-booking">Final holdout</span> ROC-AUC for booking propensity</p>
           </div>
         </article>
         <article>
           <span>03</span>
           <div>
-            <strong>4 folds</strong>
+            <strong id="evidence-folds">—</strong>
             <p>Expanding temporal validation before final holdout</p>
           </div>
         </article>

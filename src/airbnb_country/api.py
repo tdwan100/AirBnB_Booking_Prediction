@@ -58,6 +58,17 @@ class SampleUserResponse(BaseModel):
     user_id: str
 
 
+class ModelEvidenceResponse(BaseModel):
+    model_version: str
+    final_holdout: str
+    rolling_fold_count: int
+    primary_ndcg_at_5: float
+    booking_roc_auc: float
+    booking_brier_score: float
+    booking_log_loss: float
+    booking_expected_calibration_error: float
+
+
 def _predictor_from_request(request: Request) -> ArtifactPredictor:
     predictor = getattr(request.app.state, "predictor", None)
     if predictor is None:
@@ -109,6 +120,12 @@ def create_app(
         service: Annotated[ArtifactPredictor, Depends(_predictor_from_request)],
     ) -> SampleUserResponse:
         return SampleUserResponse(user_id=service.sample_user_id())
+
+    @application.get("/api/model-evidence", response_model=ModelEvidenceResponse)
+    def model_evidence(
+        service: Annotated[ArtifactPredictor, Depends(_predictor_from_request)],
+    ) -> ModelEvidenceResponse:
+        return ModelEvidenceResponse.model_validate(service.model_evidence())
 
     @application.post("/api/predict", response_model=PredictionResponse)
     def predict(

@@ -11,6 +11,7 @@ def test_health_and_sample_user(artifact_dir: Path) -> None:
     with TestClient(create_app(predictor=predictor)) as client:
         health = client.get("/api/health")
         sample = client.get("/api/sample-user")
+        evidence = client.get("/api/model-evidence")
 
     assert health.status_code == 200
     assert health.json() == {
@@ -20,6 +21,8 @@ def test_health_and_sample_user(artifact_dir: Path) -> None:
     }
     assert sample.status_code == 200
     assert sample.json()["user_id"] == "train_1"
+    assert evidence.status_code == 200
+    assert evidence.json() == predictor.model_evidence()
 
 
 def test_prediction_contract(artifact_dir: Path) -> None:
@@ -72,6 +75,8 @@ def test_frontend_and_static_assets_are_served(artifact_dir: Path) -> None:
     assert 'id="prediction-form"' in page.text
     assert 'id="booking-gauge"' in page.text
     assert 'id="ranking-list"' in page.text
+    assert 'id="evidence-booking-auc"' in page.text
+    assert "demo user" not in page.text.lower()
     assert styles.status_code == 200
     assert "--accent: #ff385c" in styles.text
     assert "@media (max-width: 520px)" in styles.text
@@ -79,3 +84,5 @@ def test_frontend_and_static_assets_are_served(artifact_dir: Path) -> None:
     assert 'fetch("/api/predict"' in script.text
     assert "payload.country_ranking" in script.text
     assert "COUNTRY_NAMES" in script.text
+    assert 'fetch("/api/model-evidence"' in script.text
+    assert "Higher signup-time propensity" not in script.text

@@ -178,7 +178,7 @@ python -m airbnb_country.api
 ```
 
 Open <http://127.0.0.1:8000> for the responsive prediction dashboard. It
-includes a demo-user workflow, booking-propensity gauge, calibrated top-five
+includes a dataset-user workflow, booking-propensity gauge, calibrated top-five
 country ranking, model status, and methodology context. API documentation is
 at <http://127.0.0.1:8000/docs>.
 
@@ -203,6 +203,23 @@ Neither `NDF` nor `other` can appear in `predicted_country`.
 
 Unknown IDs return HTTP 404. Inference is limited to IDs in the target-free
 account-feature lookup, as allowed by the assignment.
+
+### Data and inference provenance
+
+The assignment identifies the supplied CSVs as synthetic Airbnb data; this
+repository does not represent them as production Airbnb records. Within that
+constraint, the application contains no mock prediction path:
+
+- `/api/sample-user` returns an ID from the persisted feature store generated
+  from `train_users.csv`.
+- Booking likelihood and country rankings come directly from the persisted
+  CatBoost models and stored calibration temperatures.
+- `/api/model-evidence` reads evaluation values from the artifact's
+  `metrics.json`; the frontend does not hardcode performance scores.
+- Input SHA-256 fingerprints are stored in artifact metadata and checked
+  against the supplied CSVs during review.
+- Files under `tests/fixtures/` are isolated unit-test inputs and are never
+  loaded by the API or production artifact.
 
 ## Reproduce training and reports
 

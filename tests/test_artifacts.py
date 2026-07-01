@@ -2,11 +2,13 @@ import json
 import shutil
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 
 from airbnb_country.artifacts import load_artifact
 from airbnb_country.data import DataValidationError
+from airbnb_country.modeling import apply_temperature
 from airbnb_country.predict import ArtifactPredictor
 
 
@@ -21,6 +23,7 @@ def test_artifact_is_target_free_and_reloadable(artifact_dir: Path) -> None:
     assert artifact.metadata["training_backend"] == "CPU"
     assert artifact.metadata["serving_output"] == "named_country_conditional_on_booking"
     assert artifact.metadata["session_features_used"] is False
+    assert artifact.metrics["booking_holdout"]["catboost"]["roc_auc"] >= 0
     assert "country_destination" not in artifact.feature_store
     assert "date_first_booking" not in artifact.feature_store
     assert not any(column.startswith("session_") for column in artifact.feature_store)
@@ -52,6 +55,25 @@ def test_predictor_rejects_unknown_user(artifact_dir: Path) -> None:
 
     with pytest.raises(KeyError, match="Unknown user_id"):
         predictor.predict_records(["not_known"])
+
+
+def test_booking_probability_is_calibrated_model_output(artifact_dir: Path) -> None:
+    predictor = ArtifactPredictor.from_directory(artifact_dir)
+    record = predictor.predict_records(["test_1"])[0]
+    artifact = predictor.artifact
+    features = artifact.feature_store.loc[
+        ["test_1"],
+        artifact.metadata["booking_feature_columns"],
+    ]
+    raw = np.asarray(artifact.booking_model.predict_proba(features), dtype=float)
+    classes = np.asarray(artifact.booking_model.classes_)
+    positive = int(np.flatnonzero(classes == 1)[0])
+    expected = apply_temperature(
+        np.column_stack([1 - raw[:, positive], raw[:, positive]]),
+        float(artifact.metadata["temperatures"]["booking"]),
+    )[0, 1]
+
+    assert record["booking_probability"] == pytest.approx(expected, abs=1e-15)
 
 
 def test_persisted_lookup_preserves_all_ids(artifact_dir: Path) -> None:
