@@ -1,3 +1,3 @@
-# Runtime and verification dependencies. Install with:
+# Signup-model runtime and verification dependencies. Install with:
 # python -m pip install -r requirements.txt
--e .[dev,experiments]
+-e .[dev]

@@ -1,4 +1,4 @@
-"""Shared artifact-backed inference service and batch prediction CLI."""
+"""Shared signup-artifact inference service and batch prediction CLI."""
 
 from __future__ import annotations
 
@@ -13,10 +13,30 @@ import pandas as pd
 
 from airbnb_country.artifacts import LoadedArtifact, load_artifact
 from airbnb_country.data import DataValidationError
+from airbnb_country.modeling import apply_temperature
+
+
+def _aligned_probabilities(
+    model: Any,
+    features: pd.DataFrame,
+    labels: list[str],
+    temperature: float,
+) -> np.ndarray:
+    raw = np.asarray(model.predict_proba(features), dtype=float)
+    model_classes = np.asarray(model.classes_).astype(str)
+    classes = np.asarray(labels, dtype=str)
+    aligned = np.full((len(features), len(classes)), 1e-12, dtype=float)
+    for source, label in enumerate(model_classes):
+        positions = np.flatnonzero(classes == label)
+        if len(positions) != 1:
+            raise DataValidationError(f"Model exposed an unknown class: {label}")
+        aligned[:, positions[0]] = raw[:, source]
+    aligned /= aligned.sum(axis=1, keepdims=True)
+    return apply_temperature(aligned, temperature)
 
 
 class ArtifactPredictor:
-    """Serve ranked predictions from a validated artifact bundle."""
+    """Serve business-facing named-country predictions from a validated bundle."""
 
     def __init__(self, artifact: LoadedArtifact) -> None:
         self.artifact = artifact
@@ -49,115 +69,79 @@ class ArtifactPredictor:
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         unknown = sorted(set(user_ids) - self._known_users)
         if unknown:
-            examples = unknown[:3]
-            raise KeyError(f"Unknown user_id values: {examples}")
-        all_features = self.artifact.feature_store.loc[
+            raise KeyError(f"Unknown user_id values: {unknown[:3]}")
+        features = self.artifact.feature_store.loc[
             user_ids,
             self.artifact.metadata["feature_columns"],
         ]
-        country_features = all_features.loc[
-            :,
-            self.artifact.metadata["country_feature_columns"],
-        ]
-        booking_features = all_features.loc[
-            :,
-            self.artifact.metadata.get(
-                "booking_feature_columns",
-                self.artifact.metadata["feature_columns"],
-            ),
-        ]
-        family = self.artifact.metadata["model_family"]
+        temperatures = self.artifact.metadata["temperatures"]
         with self._prediction_lock:
-            if family == "frequency":
-                probabilities = self.artifact.model.predict_proba(len(country_features))
-            elif family == "hierarchical_catboost":
-                if self.artifact.country_expert is None:
-                    raise DataValidationError("Hierarchical artifact is missing its expert")
-                gate_matrix = np.asarray(
-                    self.artifact.model.predict_proba(country_features),
-                    dtype=float,
-                )
-                gate_classes = np.asarray(self.artifact.model.classes_).astype(str)
-                booked_positions = np.flatnonzero(gate_classes == "1")
-                if len(booked_positions) != 1:
-                    raise DataValidationError("Country gate does not expose the US class")
-                us_probability = np.clip(
-                    gate_matrix[:, booked_positions[0]],
-                    1e-6,
-                    1 - 1e-6,
-                )
-                gate_bias = float(self.artifact.metadata["country_gate_logit_bias"])
-                adjusted_us = 1 / (
-                    1
-                    + np.exp(
-                        -np.clip(
-                            np.log(us_probability / (1 - us_probability)) + gate_bias,
-                            -40,
-                            40,
-                        )
-                    )
-                )
-                classes = np.asarray(self.artifact.metadata["target_labels"], dtype=str)
-                probabilities = np.zeros((len(country_features), len(classes)), dtype=float)
-                us_position = np.flatnonzero(classes == "US")
-                if len(us_position) != 1:
-                    raise DataValidationError("Hierarchical target labels must include US")
-                probabilities[:, us_position[0]] = adjusted_us
-                expert_matrix = np.asarray(
-                    self.artifact.country_expert.predict_proba(country_features),
-                    dtype=float,
-                )
-                expert_classes = np.asarray(
-                    self.artifact.country_expert.classes_,
-                ).astype(str)
-                for expert_index, country in enumerate(expert_classes):
-                    positions = np.flatnonzero(classes == country)
-                    if len(positions) != 1:
-                        raise DataValidationError(
-                            f"Non-US expert exposes an unknown country: {country}"
-                        )
-                    probabilities[:, positions[0]] = (
-                        1 - adjusted_us
-                    ) * expert_matrix[:, expert_index]
-                probabilities /= probabilities.sum(axis=1, keepdims=True)
-            else:
-                probabilities = self.artifact.model.predict_proba(country_features)
+            country_probabilities = _aligned_probabilities(
+                self.artifact.country_model,
+                features,
+                self.artifact.metadata["country_target_labels"],
+                float(temperatures["conditional_country"]),
+            )
             booking_matrix = np.asarray(
-                self.artifact.booking_model.predict_proba(booking_features),
+                self.artifact.booking_model.predict_proba(features),
                 dtype=float,
             )
-        classes = np.asarray(self.artifact.metadata["target_labels"], dtype=str)
-        matrix = np.asarray(probabilities, dtype=float)
-        if matrix.shape != (len(user_ids), len(classes)):
-            raise DataValidationError("Model output shape does not match artifact classes")
         booking_classes = np.asarray(self.artifact.booking_model.classes_)
-        booked_positions = np.flatnonzero(booking_classes == 1)
-        if len(booked_positions) != 1:
+        positive = np.flatnonzero(booking_classes == 1)
+        if len(positive) != 1:
             raise DataValidationError("Booking model does not expose the booked class")
-        booking_probabilities = booking_matrix[:, booked_positions[0]]
-        return matrix, classes, booking_probabilities
+        booking_stacked = np.column_stack(
+            [1 - booking_matrix[:, positive[0]], booking_matrix[:, positive[0]]]
+        )
+        booking_probabilities = apply_temperature(
+            booking_stacked,
+            float(temperatures["booking"]),
+        )[:, 1]
+        return (
+            country_probabilities,
+            np.asarray(self.artifact.metadata["country_target_labels"], dtype=str),
+            booking_probabilities,
+        )
 
-    def predict_records(self, user_ids: Iterable[str], *, top_k: int = 5) -> list[dict[str, Any]]:
+    def predict_records(
+        self,
+        user_ids: Iterable[str],
+        *,
+        top_k: int = 5,
+    ) -> list[dict[str, Any]]:
         cleaned = [str(user_id).strip() for user_id in user_ids]
         if not cleaned or any(not user_id for user_id in cleaned):
             raise DataValidationError("At least one non-blank user_id is required")
-        probabilities, classes, booking_probabilities = self._probabilities(cleaned)
-        effective_k = min(top_k, len(classes))
-        order = np.argsort(-probabilities, axis=1, kind="stable")[:, :effective_k]
+        country_probabilities, country_classes, booking_probabilities = (
+            self._probabilities(cleaned)
+        )
+        country_k = min(top_k, len(country_classes))
+        country_order = np.argsort(
+            -country_probabilities,
+            axis=1,
+            kind="stable",
+        )[:, :country_k]
 
-        records: list[dict[str, Any]] = []
-        for row_index, user_id in enumerate(cleaned):
+        records = []
+        for row, user_id in enumerate(cleaned):
             country_ranking = [
                 {
-                    "country": str(classes[class_index]),
-                    "probability": float(probabilities[row_index, class_index]),
+                    "country": str(country_classes[position]),
+                    "probability": float(country_probabilities[row, position]),
                 }
-                for class_index in order[row_index]
+                for position in country_order[row]
             ]
             records.append(
                 {
                     "user_id": user_id,
-                    "booking_probability": float(booking_probabilities[row_index]),
+                    "prediction_time": self.artifact.metadata["prediction_time"],
+                    "outcome_horizon_days": int(
+                        self.artifact.metadata["outcome_horizon_days"]
+                    ),
+                    "input_language": str(
+                        self.artifact.feature_store.loc[user_id, "language"]
+                    ),
+                    "booking_probability": float(booking_probabilities[row]),
                     "predicted_country": country_ranking[0]["country"],
                     "country_ranking": country_ranking,
                     "model_version": self.model_version,
@@ -181,7 +165,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--model", type=Path, required=True, help="Artifact directory")
     parser.add_argument("--users", type=Path, help="CSV containing an id column")
     parser.add_argument("--user-id", action="append", help="Known user ID; repeat as needed")
-    parser.add_argument("--output", type=Path, required=True, help="Long-form predictions CSV")
+    parser.add_argument("--output", type=Path, required=True, help="Ranked countries CSV")
     return parser
 
 
@@ -195,6 +179,7 @@ def main() -> None:
             "rank": rank,
             "country": prediction["country"],
             "probability": prediction["probability"],
+            "input_language": record["input_language"],
             "booking_probability": record["booking_probability"],
             "model_version": record["model_version"],
         }
@@ -203,7 +188,7 @@ def main() -> None:
     ]
     args.output.parent.mkdir(parents=True, exist_ok=True)
     pd.DataFrame(rows).to_csv(args.output, index=False)
-    print(f"Wrote {len(rows)} ranked predictions to {args.output}")
+    print(f"Wrote {len(rows)} ranked countries to {args.output}")
 
 
 if __name__ == "__main__":

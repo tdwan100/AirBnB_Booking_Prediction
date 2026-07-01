@@ -26,14 +26,44 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=defaults.early_stopping_rounds,
     )
-    parser.add_argument("--top-k-categories", type=int, default=defaults.top_k_categories)
+    parser.add_argument(
+        "--top-k-categories",
+        type=int,
+        default=defaults.top_k_categories,
+        help="Deprecated compatibility option; session categories are not serving features",
+    )
+    parser.add_argument("--rolling-folds", type=int, default=defaults.rolling_folds)
+    parser.add_argument("--bootstrap-samples", type=int, default=defaults.bootstrap_samples)
+    parser.add_argument(
+        "--sensitivity-seed",
+        action="append",
+        type=int,
+        dest="sensitivity_seeds",
+        help="Seed for rolling sensitivity analysis; repeat as needed",
+    )
     parser.add_argument("--skip-linear", action="store_true")
-    parser.add_argument("--skip-ablations", action="store_true")
+    parser.add_argument(
+        "--skip-ablations",
+        action="store_true",
+        help="Skip the depth-8 primary comparison",
+    )
+    parser.add_argument(
+        "--task-type",
+        choices=("auto", "CPU", "GPU"),
+        default=defaults.task_type,
+        help="CatBoost backend; auto uses a detected CUDA-capable GPU",
+    )
+    parser.add_argument(
+        "--gpu-devices",
+        default=defaults.gpu_devices,
+        help="CatBoost GPU device selector, for example 0 or 0:1",
+    )
     return parser
 
 
 def main() -> None:
     args = build_parser().parse_args()
+    defaults = TrainingConfig()
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
@@ -43,8 +73,13 @@ def main() -> None:
         max_iterations=args.max_iterations,
         early_stopping_rounds=args.early_stopping_rounds,
         trial_limit=args.trial_limit,
+        rolling_folds=args.rolling_folds,
+        bootstrap_samples=args.bootstrap_samples,
+        sensitivity_seeds=tuple(args.sensitivity_seeds or defaults.sensitivity_seeds),
         include_linear=not args.skip_linear,
         include_ablations=not args.skip_ablations,
+        task_type=args.task_type,
+        gpu_devices=args.gpu_devices,
     )
     started = perf_counter()
     result = run_training(args.users, args.sessions, config)
@@ -61,10 +96,13 @@ def main() -> None:
             {
                 "artifact": str(args.output),
                 "model_version": metadata["model_version"],
-                "selected_country_model": result.selected_name,
-                "country_tuning": compact_metrics(result.selected_tune_metrics),
-                "country_holdout": compact_metrics(result.selected_holdout_metrics),
+                "selected_primary_model": result.selected_name,
+                "primary_rolling": compact_metrics(result.selected_tune_metrics),
+                "primary_holdout": compact_metrics(result.selected_holdout_metrics),
                 "booking_holdout": result.booking_holdout_metrics,
+                "conditional_country_holdout": compact_metrics(
+                    result.conditional_holdout_metrics
+                ),
                 "runtime_seconds": round(runtime, 3),
             },
             indent=2,

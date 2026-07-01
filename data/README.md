@@ -19,3 +19,8 @@ booking-date, and `country_destination` columns in the supplied file. The
 session loader requires `user_id`, `action`, `action_type`, `action_detail`,
 `device_type`, and `secs_elapsed`.
 
+The production prediction time is account signup. The supplied session schema
+has no event timestamp, so session rows cannot be filtered to a defensible
+pre-booking snapshot and are excluded from serving features. They are used
+only for EDA and post-hoc evaluation strata. A future session model must add
+an event timestamp and enforce an explicit as-of cutoff.

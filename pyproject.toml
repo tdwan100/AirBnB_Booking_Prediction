@@ -15,6 +15,7 @@ dependencies = [
     "matplotlib>=3.9,<4",
     "pandas>=2.2,<3",
     "pyarrow>=18,<22",
+    "scipy>=1.15,<2",
     "scikit-learn>=1.6,<2",
     "uvicorn[standard]>=0.34,<1",
 ]
@@ -37,6 +38,7 @@ airbnb-train = "airbnb_country.train:main"
 airbnb-predict = "airbnb_country.predict:main"
 airbnb-api = "airbnb_country.api:main"
 airbnb-report-assets = "airbnb_country.reporting:main"
+airbnb-feature-audit = "airbnb_country.feature_audit:main"
 airbnb-country-experiments = "airbnb_country.country_experiments:main"
 
 [tool.setuptools.packages.find]
@@ -54,8 +56,8 @@ filterwarnings = [
 
 [tool.coverage.run]
 source = ["airbnb_country"]
-# The optional full-data experiment harness is integration-tested by executing
-# its recorded run; its reusable feature transformations retain unit coverage.
+# The archived session experiment harness requires optional heavy dependencies
+# and is not part of the signup-time training or serving path.
 omit = [
     "*/country_experiments.py",
 ]

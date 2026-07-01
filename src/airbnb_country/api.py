@@ -39,6 +39,9 @@ class RankedCountry(BaseModel):
 
 class PredictionResponse(BaseModel):
     user_id: str
+    prediction_time: str
+    outcome_horizon_days: int
+    input_language: str
     booking_probability: float
     predicted_country: str
     country_ranking: list[RankedCountry]
@@ -83,8 +86,9 @@ def create_app(
         title="Airbnb First-Booking Country",
         version="0.1.0",
         description=(
-            "Estimates booking likelihood and predicts a specific first-booking "
-            "country conditional on booking for users in the feature lookup."
+            "At signup, returns a named first-booking country conditional on "
+            "booking, plus booking propensity. NDF is evaluated offline but is "
+            "not a country response."
         ),
         lifespan=lifespan,
     )

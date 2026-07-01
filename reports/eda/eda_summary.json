@@ -79,6 +79,12 @@
         }
       }
     },
+    "outcome_timing": {
+      "booking_after_365_days": 0,
+      "booking_before_signup": 29,
+      "booking_lag_median_days": 3.0,
+      "booking_lag_p90_days": 189.0
+    },
     "rows": 213451,
     "target_classes": 12,
     "target_distribution": {

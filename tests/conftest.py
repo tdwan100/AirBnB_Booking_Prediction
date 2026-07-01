@@ -20,8 +20,12 @@ def artifact_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
             max_iterations=5,
             early_stopping_rounds=2,
             trial_limit=1,
+            rolling_folds=1,
+            bootstrap_samples=20,
+            sensitivity_seeds=(42,),
             include_linear=False,
             include_ablations=False,
+            task_type="CPU",
         ),
     )
     output = tmp_path_factory.mktemp("artifact") / "model"

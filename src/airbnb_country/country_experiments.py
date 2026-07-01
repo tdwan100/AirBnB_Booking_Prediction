@@ -1,4 +1,4 @@
-"""Run higher-order conditional-country experiments on the May tuning cohort."""
+"""Archived session-based experiments; not part of signup training or serving."""
 
 from __future__ import annotations
 

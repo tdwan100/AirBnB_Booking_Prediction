@@ -5,11 +5,14 @@ import numpy as np
 from airbnb_country.baselines import FrequencyBaseline, make_sgd_pipeline
 from airbnb_country.data import load_users
 from airbnb_country.evaluation import (
+    bootstrap_booking_intervals,
+    bootstrap_multiclass_intervals,
     chronological_split,
     evaluate_booking_probabilities,
     evaluate_probabilities,
     ndcg_at_k,
     ranked_labels,
+    rolling_month_folds,
 )
 from airbnb_country.features import build_account_features
 
@@ -56,6 +59,9 @@ def test_evaluate_probabilities_returns_complete_evidence() -> None:
     assert metrics["ndcg_at_5"] == 1.0
     assert metrics["top_1_accuracy"] == 1.0
     assert metrics["macro_f1"] == 1.0
+    assert metrics["top_5_recall"] == 1.0
+    assert metrics["multiclass_brier"] < 0.07
+    assert 0 <= metrics["top_label_ece"] <= 1
     assert set(metrics["per_class"]) == set(classes)
     assert len(metrics["confusion_matrix"]) == 3
 
@@ -86,3 +92,34 @@ def test_booking_probability_metrics_cover_discrimination_and_calibration() -> N
     assert metrics["average_precision"] == 1.0
     assert metrics["accuracy_at_0_5"] == 1.0
     assert metrics["brier_score"] < 0.03
+    assert metrics["top_decile_lift"] == 2.0
+    assert metrics["expected_calibration_error"] < 0.2
+
+
+def test_rolling_folds_and_bootstrap_intervals() -> None:
+    users = load_users(FIXTURES / "users.csv")
+    folds = rolling_month_folds(users, max_folds=2)
+    assert folds[-1].name == "2014-05"
+    assert users.loc[folds[-1].train, "date_account_created"].max().month == 4
+
+    classes = np.array(["FR", "NDF", "US"])
+    probabilities = np.array(
+        [
+            [0.8, 0.1, 0.1],
+            [0.1, 0.8, 0.1],
+            [0.1, 0.1, 0.8],
+        ]
+    )
+    multiclass = bootstrap_multiclass_intervals(
+        classes,
+        probabilities,
+        classes,
+        samples=20,
+    )
+    binary = bootstrap_booking_intervals(
+        [0, 0, 1, 1],
+        [0.1, 0.2, 0.8, 0.9],
+        samples=20,
+    )
+    assert multiclass["top_1_accuracy"]["lower_95"] == 1.0
+    assert binary["roc_auc"]["lower_95"] == 1.0

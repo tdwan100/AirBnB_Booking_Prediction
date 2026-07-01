@@ -30,8 +30,13 @@ def test_prediction_contract(artifact_dir: Path) -> None:
     assert response.status_code == 200
     payload = response.json()
     assert payload["user_id"] == "test_1"
+    assert payload["prediction_time"] == "account signup"
+    assert payload["outcome_horizon_days"] == 365
+    assert payload["input_language"] == "en"
     assert payload["predicted_country"] == payload["country_ranking"][0]["country"]
     assert payload["predicted_country"] not in {"NDF", "other"}
+    assert "predicted_outcome" not in payload
+    assert "outcome_ranking" not in payload
     assert len(payload["country_ranking"]) == 2
     assert 0 <= payload["booking_probability"] <= 1
     assert payload["model_version"] == predictor.model_version
@@ -69,3 +74,4 @@ def test_frontend_and_static_assets_are_served(artifact_dir: Path) -> None:
     assert "--coral: #ff385c" in styles.text
     assert script.status_code == 200
     assert 'fetch("/api/predict"' in script.text
+    assert "payload.country_ranking" in script.text

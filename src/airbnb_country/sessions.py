@@ -13,6 +13,12 @@ from airbnb_country.data import DataValidationError
 from airbnb_country.features import FeatureSet
 
 SESSION_MISSING_CATEGORY = "__MISSING__"
+SESSION_TIMESTAMP_CANDIDATES = (
+    "event_timestamp",
+    "session_timestamp",
+    "timestamp",
+    "event_time",
+)
 
 
 @dataclass(frozen=True)
@@ -48,6 +54,31 @@ def _source_sql(path: str | Path) -> str:
         raise DataValidationError(f"Input file does not exist: {source}")
     escaped = source.as_posix().replace("'", "''")
     return f"read_csv_auto('{escaped}', header=true)"
+
+
+def session_timestamp_column(path: str | Path) -> str | None:
+    """Return a supported event-time column, if the session schema has one."""
+
+    source = Path(path)
+    if not source.is_file():
+        raise DataValidationError(f"Input file does not exist: {source}")
+    columns = set(pd.read_csv(source, nrows=0).columns)
+    return next(
+        (column for column in SESSION_TIMESTAMP_CANDIDATES if column in columns),
+        None,
+    )
+
+
+def require_timestamped_sessions(path: str | Path) -> str:
+    """Require event time before session features may enter a serving model."""
+
+    timestamp = session_timestamp_column(path)
+    if timestamp is None:
+        raise DataValidationError(
+            "Session features require an event timestamp so training can enforce "
+            "a pre-booking observation cutoff"
+        )
+    return timestamp
 
 
 def _requested_users(user_ids: pd.Series | list[str] | tuple[str, ...]) -> pd.DataFrame:
@@ -221,6 +252,33 @@ def aggregate_sessions(
     return aligned.astype("float32")
 
 
+def session_event_counts(
+    sessions_path: str | Path,
+    user_ids: pd.Series | list[str] | tuple[str, ...],
+) -> pd.Series:
+    """Count observed events for audit cohorts without using them as features."""
+
+    requested = _requested_users(user_ids)
+    source = _source_sql(sessions_path)
+    connection = duckdb.connect()
+    connection.register("requested_users", requested)
+    try:
+        counts = connection.execute(
+            f"""
+            SELECT s.user_id AS id, count(*) AS session_event_count
+            FROM {source} AS s
+            INNER JOIN requested_users AS u ON s.user_id = u.id
+            WHERE s.user_id IS NOT NULL
+            GROUP BY s.user_id
+            """
+        ).fetchdf()
+    finally:
+        connection.close()
+    aligned = counts.set_index("id")["session_event_count"].reindex(requested["id"])
+    aligned.index = requested.index
+    return aligned.fillna(0).astype("int32")
+
+
 def combine_account_and_sessions(
     user_ids: pd.Series,
     account_features: FeatureSet,
@@ -238,4 +296,3 @@ def combine_account_and_sessions(
     if combined.columns.duplicated().any():
         raise AssertionError("Account and session features contain duplicate column names")
     return FeatureSet(combined, account_features.categorical_columns)
-

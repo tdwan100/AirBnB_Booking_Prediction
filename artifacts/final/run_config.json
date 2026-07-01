@@ -1,42 +1,42 @@
 {
-  "creative_country_promotion": {
-    "configuration": {
-      "catboost_iterations": 75,
-      "max_session_events": 500,
-      "random_seed": 42,
-      "ranker_estimators": 300,
-      "sequence_clusters": 24,
-      "sequence_components": 32,
-      "sequence_features": 4000,
-      "top_k_categories": 25,
-      "torch_epochs": 4,
-      "torch_max_tokens": 120,
-      "torch_vocabulary": 1000
-    },
-    "expert_iterations": 66,
-    "gate_iterations": 75,
-    "gate_logit_bias": -2.0,
-    "holdout_evidence": "artifacts\\creative\\selected_holdout_metrics.json",
-    "selection_evidence": "artifacts\\creative\\creative_metrics.json"
-  },
   "inputs": {
     "sessions": {
       "path": "data\\sessions.csv",
-      "sha256": "63d4a31cd7202468b120b6e88df4389f4e0bc0188a4ea683fcae50f7addc0f27"
+      "sha256": "63d4a31cd7202468b120b6e88df4389f4e0bc0188a4ea683fcae50f7addc0f27",
+      "timestamp_available": false,
+      "used_for_post_hoc_subgroups": true,
+      "used_for_serving_features": false
     },
     "users": {
       "path": "data\\train_users.csv",
       "sha256": "1d57dabe8b06534e51f86520ce6a66b6f67cce1704fb77a3fcfb596124858818"
     }
   },
-  "total_runtime_seconds": 482.936,
+  "prediction_contract": {
+    "minority_class_decision_policy": null,
+    "outcome_horizon_days": 365,
+    "prediction_time": "account signup",
+    "serving_output": "named country conditional on booking; NDF is offline evaluation only",
+    "serving_features": "account fields available at signup",
+    "session_policy": "sessions excluded because the supplied file has no event timestamp"
+  },
+  "total_runtime_seconds": 1764.651,
   "training": {
-    "early_stopping_rounds": 10,
+    "bootstrap_samples": 300,
+    "early_stopping_rounds": 20,
+    "gpu_devices": "0",
     "include_ablations": true,
     "include_linear": true,
-    "max_iterations": 50,
+    "max_iterations": 75,
     "random_seed": 42,
+    "rolling_folds": 4,
+    "sensitivity_seeds": [
+      17,
+      42,
+      97
+    ],
+    "task_type": "CPU",
     "top_k_categories": 25,
-    "trial_limit": 6
+    "trial_limit": 2
   }
 }

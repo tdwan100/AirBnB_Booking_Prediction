@@ -1,34 +1,75 @@
 # Technical Appendix
 
-## Business target
+## Operational target
 
-The raw label has ten named countries plus two sentinels:
+The prediction contract is fixed before modeling:
 
-- `NDF`: the user did not reach a booking destination.
-- `other`: a booking occurred, but the country is not identified.
+| Contract item | Definition |
+|---|---|
+| Prediction time | Account signup |
+| Outcome horizon | First booking within 365 days |
+| Offline benchmark | Raw 12-class `country_destination` |
+| API output | Calibrated named-country rank conditional on booking |
+| Class-specific costs | None |
+| Session features | Prohibited without event timestamps |
 
-The booking model uses `country_destination != NDF` as its positive label,
-including `other`. The conditional model uses only AU, CA, DE, ES, FR, GB, IT,
-NL, PT, and US. The API therefore returns a real country and reports booking
-propensity separately.
+The offline benchmark includes AU, CA, DE, ES, FR, GB, IT, NL, PT, US, `NDF`,
+and `other`. This measures the complete funnel without hiding non-bookers.
+The business API does not return `NDF` or `other` as countries.
 
-## Exploratory analysis
+Two secondary models answer narrower questions:
 
-| Finding | Evidence | Modeling response |
+- Booking propensity: `country_destination != NDF`.
+- Conditional country: one of ten named countries, after excluding both
+  `NDF` and `other`.
+
+The API returns booking propensity and the conditional named-country ranking
+as separate quantities.
+
+## Data analysis
+
+| Finding | Evidence | Response |
 |---|---:|---|
 | Users | 213,451 unique IDs | Strict ID/schema checks |
-| `NDF` | 124,543 (58.35%) | Separate booking-propensity task |
-| `other` | 10,094 (4.73%) | Booking-positive; excluded from countries |
-| US among named countries | 62,376 of 78,814 (79.14%) | Frequency anchor and macro-F1 |
-| Missing age | 87,990 (41.22%) | Missing flag and model imputation |
-| Session events | 10,567,737 | Memory-bounded DuckDB scans |
-| Users with sessions | 73,815 (34.58%) | Zero aggregates plus presence flag |
-| Raw session vocabulary | 359 actions, 155 details, 10 types, 14 devices | Fit-scoped bounded categories |
+| `NDF` | 124,543 (58.35%) | Frequency baseline and complete outcome |
+| `other` | 10,094 (4.73%) | Retained by primary model |
+| US among named outcomes | 62,376 of 78,814 (79.14%) | Per-class evidence; no forced rebalance |
+| Missing age | 87,990 (41.22%) | Missing flag and model handling |
+| Session events | 10,567,737 | Audit only; no serving features |
+| Users with sessions | 73,815 (34.58%) | Coverage analyzed by cohort |
+| Impossible booking-before-signup rows | 29 | Excluded from fit/evaluation |
 
 `date_first_booking` is absent for every `NDF` row and present for every other
-target, so it is a direct target proxy and never enters either model. EDA also
-checks malformed values, age anomalies, target imbalance, monthly volume and
-label drift, session coverage, and target/session relationships.
+target, so it is a direct label proxy. It is used only to enforce the outcome
+horizon and validate labels, never as a feature.
+
+`language` is the selected interface language, not a user-location column.
+It is associated with destination but is not deterministic:
+
+| Pre-June language cohort | Same-language destination | Global rate | Cohort rate | Lift | US rate |
+|---|---|---:|---:|---:|---:|
+| French (`fr`) | FR | 6.44% | 18.36% | 2.85x | 67.23% |
+| Spanish (`es`) | ES | 2.84% | 8.37% | 2.95x | 73.02% |
+
+This supports using language as one feature, while rejecting a manual
+language-to-country mapping. Full counts and rates are in
+[`eda/language_destination_rates.csv`](eda/language_destination_rates.csv).
+
+Session coverage is not missing at random:
+
+| Account month | Session coverage |
+|---|---:|
+| Through December 2013 | 0% |
+| January 2014 | 92.88% |
+| February 2014 | 93.50% |
+| March 2014 | 93.52% |
+| April–June 2014 | 98.62–99.34% |
+
+This instrumentation change makes overall 34.58% coverage misleading. More
+importantly, the source has no event timestamps. Neither aggregated events nor
+CSV row order can establish a signup-time or pre-booking snapshot. Sessions
+are therefore excluded from all three serving models. Event counts are used
+only after prediction to define diagnostic evaluation strata.
 
 ![Target distribution](eda/figures/target_distribution.png)
 
@@ -38,128 +79,242 @@ label drift, session coverage, and target/session relationships.
 
 ![Session coverage](eda/figures/session_coverage.png)
 
-## Preprocessing and engineered features
+## Signup feature processing
 
-Account features normalize categorical missing/unknown values; convert
-birth-year-style ages; invalidate ages outside 18–100; preserve age-quality
-flags; derive account and first-active calendar components; and calculate
-their date lag. IDs, target, booking date, and raw timestamps are excluded.
+The 24 serving features:
 
-Session aggregates contain event and distinct-category counts, duration
-availability and distribution, top-25 action/detail counts, action-type/device
-counts and shares, “other” buckets, and session presence. Category
-vocabularies are relearned for train, train-plus-May, and all-data refits.
+- Normalize missing and unknown categorical values.
+- Convert birth-year-like ages using account year.
+- Invalidate age outside 18–100.
+- Preserve age-missing and birth-year-quality flags.
+- Derive account and first-active calendar components.
+- Calculate first-active-to-account lag.
+- Pass language as an ordinary categorical feature with no manual weight.
 
-The creative iteration adds:
+The matrix excludes user ID, target, booking date, raw timestamp strings, and
+every session-derived field. CatBoost handles the mixed numeric/categorical
+matrix without one-hot expansion or numeric scaling.
 
-1. **Ordered journeys.** Session rows are contiguous by user in the supplied
-   file, so source order reconstructs each user's last 500
-   action-detail/action-type tokens.
-2. **Sequence geometry.** Train-scoped TF-IDF unigrams/bigrams (3,535 retained
-   terms) feed 32 SVD dimensions explaining 73.60% of variance and 24 K-means
-   journey clusters.
-3. **Smoothed destination affinities.** Training-only Bayesian tables estimate
-   country lift for language, first-active hour, month, affiliate source,
-   device, app, journey cluster, and selected interactions.
-4. **Candidate-country rows.** Each user becomes ten ranking rows containing
-   the candidate prior, language compatibility, and group-specific affinities.
+### Feature retention audit
 
-The affinity idea is supported by descriptive pockets—French-language users
-book FR at 18.2%, Italian-language users book IT at 19.6%, and Dutch-language
-users book NL at 13.8%—but those groups are too small to overcome the US prior
-for most users.
+Leakage and unavailable-as-of-signup fields are excluded by contract. Remaining
+account fields are not dropped based on univariate correlation or in-sample
+importance alone; categorical interactions can matter, and feature importance
+does not estimate out-of-time generalization.
 
-## Chronological validation
+Predefined removals were compared on the four pre-June rolling folds using the
+GPU backend:
 
-| Partition | Booking propensity | Conditional country |
-|---|---:|---:|
-| Through 2014-04-30 | 182,810 | 68,552 |
-| May 2014 tuning | 14,895 | 5,041 |
-| June 2014 holdout | 15,746 | 5,221 |
+| Task mean rolling log loss | Full 24 | No language | No browser | Neither |
+|---|---:|---:|---:|---:|
+| Direct outcome | **1.001983** | 1.003167 | 1.002717 | 1.002690 |
+| Booking | 0.557923 | 0.558518 | **0.557172** | 0.557747 |
+| Conditional country | **0.879925** | 0.880122 | 0.880436 | 0.880578 |
 
-Chronological validation approximates scoring future signups and exposes
-temporal drift that a random split would blur. Features and vocabularies see
-no future rows during selection. The second iteration uses May macro-F1 as its
-objective, with maximum drops of 0.01 NDCG@5 and 0.05 accuracy versus
-frequency, plus a required 0.01 macro-F1 gain. June is opened only for the
-qualifying model. Final serving models are then refit on all eligible labels.
+Language provides a small, consistent aggregate benefit and remains an
+ordinary feature. Browser removal improves booking by 0.000752 on average but
+worsens the direct and conditional tasks. For booking, removal helps in
+February/March and hurts in April/May, so the apparent average gain is not
+temporally stable. The shared full feature set is retained. Detailed folds are
+in [`model/feature_ablation.csv`](model/feature_ablation.csv); model-specific
+CatBoost importance is in
+[`model/feature_importance.csv`](model/feature_importance.csv).
 
-## Booking propensity
+## Rolling model development
 
-| June holdout | ROC-AUC | Avg. precision | Accuracy @ .5 | Brier | Log loss |
-|---|---:|---:|---:|---:|---:|
-| Booking-rate baseline | 0.500000 | 0.376731 | 0.623269 | 0.236651 | 0.666272 |
-| **CatBoost** | **0.833373** | **0.747824** | **0.770037** | **0.159317** | **0.487742** |
+All choices use expanding folds before June:
+
+| Validation | Training cutoff | Train | Validation |
+|---|---|---:|---:|
+| February 2014 | January 31 | 148,067 | 9,967 |
+| March 2014 | February 28 | 158,034 | 12,058 |
+| April 2014 | March 31 | 170,092 | 12,689 |
+| May 2014 | April 30 | 182,781 | 14,895 |
+
+Primary models are selected on mean rolling log loss, with NDCG@5 as the
+tie-breaker:
+
+| Primary candidate | Mean log loss | Accuracy | NDCG@5 | Macro-F1 |
+|---|---:|---:|---:|---:|
+| Frequency | 1.120137 | 0.613514 | 0.821530 | 0.063372 |
+| SGD logistic | 1.022339 | 0.654982 | 0.836823 | 0.102969 |
+| **CatBoost depth 6** | **1.005221** | 0.659729 | 0.838597 | 0.106805 |
+| CatBoost depth 8 | 1.010284 | **0.660691** | **0.838960** | **0.107320** |
+
+Depth 6 is selected because its probability quality is better and it is
+simpler/faster. Its rolling best iterations are 72/75/75/75; the frozen final
+count is 75.
+
+### Seed sensitivity
+
+| Seed | Mean rolling log loss |
+|---:|---:|
+| 17 | 1.004209 |
+| 42 | 1.005221 |
+| 97 | 1.005237 |
+
+Standard deviation is 0.000481 for log loss and 0.000014 for accuracy. The
+result is insensitive to CatBoost's random seed relative to temporal-fold
+variation.
+
+### Calibration
+
+Scalar temperature is fitted only on concatenated rolling out-of-fold
+predictions:
+
+| Task | Temperature |
+|---|---:|
+| Primary outcome | 0.972562 |
+| Booking propensity | 0.913769 |
+| Conditional country | 0.965021 |
+
+Temperatures and all model choices are frozen before June evaluation.
+
+![Calibration](model/calibration.png)
+
+## Final June outcome evidence
+
+June contains 15,746 eligible users.
+
+| Primary model | Accuracy | NDCG@5 | Top-5 recall | Macro-F1 | Log loss | Brier |
+|---|---:|---:|---:|---:|---:|---:|
+| Frequency | 0.623269 | 0.825444 | **0.963292** | 0.063993 | 1.100070 | 0.541133 |
+| **Signup CatBoost** | **0.661057** | **0.839368** | 0.963229 | **0.106862** | **1.008262** | **0.475296** |
+
+Lift over frequency:
+
+- +0.03779 accuracy.
+- +0.01392 NDCG@5.
+- +0.04287 macro-F1.
+- −0.09181 log loss.
+
+Three hundred bootstrap resamples give:
+
+| Metric | 95% interval |
+|---|---|
+| Accuracy | 0.6535–0.6688 |
+| NDCG@5 | 0.8348–0.8437 |
+| Macro-F1 | 0.1055–0.1083 |
+| Log loss | 0.9912–1.0271 |
+| Top-label ECE | 0.0435–0.0560 |
+
+Top-1 predictions are still limited to `NDF` and US:
+
+| Class | Support | Recall | F1 |
+|---|---:|---:|---:|
+| `NDF` | 9,814 | 0.8384 | 0.7846 |
+| US | 4,177 | 0.5221 | 0.4977 |
+| Each other class | 19–711 | 0 | 0 |
+
+The model is a meaningful complete-outcome improvement, not a solved
+destination classifier.
+
+![Primary confusion matrix](model/confusion_matrix.png)
+
+![Primary class recall](model/per_class_recall.png)
+
+## Secondary booking propensity
+
+| June model | ROC-AUC | Avg. precision | Accuracy @ .5 | Precision @ .5 | Recall @ .5 | Log loss |
+|---|---:|---:|---:|---:|---:|---:|
+| Booking rate | 0.500000 | 0.376731 | 0.623269 | 0 | 0 | 0.666257 |
+| **Signup CatBoost** | **0.760674** | **0.620283** | **0.715610** | **0.642048** | **0.553945** | **0.558923** |
+
+Top-decile booking rate is 68.57%, versus 37.67% overall: 1.820× lift.
+Bootstrap 95% intervals are 0.7531–0.7683 ROC-AUC, 0.6070–0.6343 average
+precision, and 1.768–1.879 top-decile lift.
 
 ![Booking holdout](model/booking_holdout.png)
 
-## May conditional-country experiments
+The 0.5 threshold is reported for comparability. A production action threshold
+must be selected from intervention value and false-positive/false-negative
+costs.
 
-| Candidate | NDCG@5 | Accuracy | Macro-F1 | Log loss | Top-1 classes |
-|---|---:|---:|---:|---:|---:|
-| Country frequency | 0.866161 | 0.780797 | 0.087691 | 0.951030 | 1 |
-| SGD logistic | 0.860304 | 0.773458 | 0.087265 | 1.464932 | 1 |
-| Account-only CatBoost | 0.866145 | 0.780797 | 0.087691 | 0.944676 | 1 |
-| Original session CatBoost | **0.866163** | **0.780797** | 0.087691 | 0.939161 | 1 |
-| Balanced CatBoost (best of 2) | 0.424609 | 0.116247 | 0.033840 | 2.289653 | many |
-| Candidate-country LambdaRank | 0.864226 | **0.780797** | 0.087691 | 2.198284 | 1 |
-| CatBoost ordered-session text | 0.866070 | **0.780797** | 0.087691 | **0.939068** | 1 |
-| PyTorch journey GRU | 0.864819 | **0.780797** | 0.087691 | 0.946736 | 1 |
-| **US/non-US hierarchy** | 0.858077 | 0.760563 | **0.097859** | 1.305635 | 3 |
+## Secondary conditional-country ranking
 
-![May country comparison](model/experiment_ndcg.png)
+| June model | Accuracy | NDCG@5 | Top-5 recall | Macro-F1 | Log loss | Top-label ECE |
+|---|---:|---:|---:|---:|---:|---:|
+| Frequency | 0.800038 | 0.875611 | 0.947903 | 0.088891 | **0.891509** | **0.009200** |
+| Account CatBoost | 0.800038 | **0.875736** | 0.947903 | 0.088891 | 0.901198 | 0.080368 |
 
-Rejected-iteration reasoning:
+Both models choose US for all 5,221 top-1 rows. CatBoost makes a negligible
+ranking change and transfers calibration poorly to June. It remains available
+as the requested business-facing ranking; its weak probability result is
+reported rather than hidden, and no US logit or language bias is applied.
 
-- Full class balancing overcorrects priors and severely harms ranking.
-- LambdaRank stops after one tree; candidate prior dominates its gain, so the
-  engineered affinities do not change top-1 decisions.
-- Text CatBoost improves probability fit slightly but still predicts only US.
-- The GRU's ordered journey representation also predicts only US; added model
-  capacity cannot manufacture destination intent absent from the fields.
-- The hierarchy predicts US, FR, and IT and barely clears the predeclared
-  macro-F1 improvement threshold. Its May-selected gate-logit bias is −2.0.
+This is an argmax consequence of a 79.14% US named-booking prior and weak
+destination-intent features, not a response-format bug. The API exposes five
+ranked countries so alternatives remain visible, but CatBoost's NDCG@5 gain
+over frequency is only 0.000126. That is too small to claim meaningful
+personalization. Producing varied top-1 labels would require better intent
+data or an explicit intervention utility; forcing diversity would bias the
+prediction.
 
-The complete machine-readable comparison is in
-[`model/experiment_table.csv`](model/experiment_table.csv); LambdaRank feature
-gains are in
-[`model/candidate_ranker_importance.csv`](model/candidate_ranker_importance.csv).
+![Conditional confusion matrix](model/conditional_confusion_matrix.png)
 
-## June conditional-country holdout
+## No-session and early-session audit
 
-| Model | NDCG@5 | Accuracy | Macro-F1 | Log loss |
+The signup model does not use sessions. June is stratified afterward by total
+observed event count:
+
+| Post-hoc stratum | Support | Outcome accuracy | Booking ROC-AUC | Booking ECE |
 |---|---:|---:|---:|---:|
-| Frequency | **0.875611** | **0.800038** | 0.088891 | 0.891508 |
-| Original session CatBoost | 0.875528 | **0.800038** | 0.088891 | **0.884174** |
-| **US/non-US hierarchy** | 0.869368 | 0.783758 | **0.101335** | 1.280861 |
+| No session rows | 104 | 0.8173 | 0.8693 | 0.1382 |
+| 1–5 rows (“early” proxy) | 1,053 | 0.7588 | 0.7804 | 0.0826 |
+| 6+ rows | 14,589 | 0.6529 | 0.7578 | 0.0215 |
 
-The selected hierarchy predicts 5,023 US, 195 FR, and 3 IT rows. It correctly
-identifies 31 of 280 FR outcomes: 11.07% recall, 15.90% precision, and 0.1305
-F1. No other non-US class has positive recall. US recall falls from 100% to
-97.22%. Relative to frequency, macro-F1 rises 0.01244 while accuracy falls
-0.01628 and NDCG falls 0.00624, within the frozen guardrails. Log loss worsens
-0.38912, showing that calibration needs separate work.
+The strata have very different base rates, and the no-session sample is too
+small for a stable production conclusion. The 1–5 row group is explicitly a
+proxy, not a valid as-of-time early-session cohort. Timestamped events are
+required to build one.
 
-![Country holdout](model/holdout_comparison.png)
+Age-availability and gender subgroup metrics are in
+[`model/subgroup_metrics.csv`](model/subgroup_metrics.csv). Use of age and
+gender requires a product-necessity and fairness review.
 
-![Country confusion matrix](model/confusion_matrix.png)
+## Artifacts and API
 
-![Country recall](model/per_class_recall.png)
+Model `04fa3e091a6d` contains:
 
-## Artifacts, test data, and assumptions
+- Direct 12-class CatBoost.
+- Binary booking CatBoost.
+- Ten-country conditional CatBoost.
+- A 2.4 MB target-free account-feature lookup for 213,451 IDs.
+- Model temperatures, metrics, intervals, folds, seeds, checksums, and runtime
+  metadata.
 
-Model version `0032b59c0b19` contains a booking CatBoost, a country US gate, a
-nine-country non-US expert, and a compressed target-free feature lookup. The
-final lookup produces 204,598 US, 8,847 FR, and 6 IT top-1 predictions across
-all 213,451 known IDs. These are refit-model outputs, not holdout metrics.
+The API accepts lookup IDs and returns a named-country ranking conditional on
+booking, booking probability, and the account's language value. It never
+returns `NDF` as a country. The direct 12-class model remains in the artifact
+for offline evaluation. The API does not accept arbitrary raw profiles; a
+production system needs an account-feature refresh pipeline.
 
-The “test” evidence in this repository is the June chronological slice of the
-labeled user file. It represents later account signups, not a separate hidden
-competition test file. The API accepts IDs in the generated lookup; it does
-not accept arbitrary raw profiles.
+Training supports `--task-type auto`, `CPU`, or `GPU`. Auto selects CatBoost
+GPU training when CUDA hardware is available; a fit was verified on the local
+RTX 4070. The committed reviewed artifact used CPU, and a GPU rebuild must
+regenerate metrics because GPU floating-point reductions may differ slightly.
 
-Session events lack timestamps, so the pipeline cannot prove that each action
-occurred before booking. Other next steps are searched-listing geography,
-pre-booking event windows, calibrated mixture probabilities, class-aware
-ranking, external future cohorts, minority-class drift monitoring, and a
-fairness/product-necessity review of sensitive attributes.
+## Rejected complexity and next data
+
+Earlier experiments used session aggregation, ordered text, SVD, clusters,
+destination affinities, LambdaRank, a GRU, and a manually biased US/non-US
+hierarchy. They are retained as optional historical code but removed from the
+default dependency, training, artifact, and serving paths.
+
+The reason is methodological, not merely computational: the session file
+lacks event time, row order is not a guaranteed journey, and the available
+fields lack explicit destination intent. The biased hierarchy traded 116
+correct US predictions for 31 correct French predictions and substantially
+worsened log loss.
+
+Next data should be timestamped and pre-booking:
+
+- Searched listing country and coordinates.
+- Map viewport and destination filters.
+- Listing/message geography.
+- Search dates and trip characteristics.
+
+Only after those fields exist is additional sequence or ranking complexity
+likely to create business value. A genuinely external future cohort is still
+needed because June appeared in older repository experiments, even though the
+redesigned pipeline prevents June from influencing current selection.

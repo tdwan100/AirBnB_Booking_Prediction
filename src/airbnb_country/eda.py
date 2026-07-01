@@ -24,6 +24,8 @@ import matplotlib.pyplot as plt  # noqa: E402
 
 from airbnb_country.data import TARGET_COLUMN, load_users
 
+NON_COUNTRY_LABELS = frozenset({"NDF", "other"})
+
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
     path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
@@ -31,6 +33,9 @@ def _write_json(path: Path, payload: dict[str, Any]) -> None:
 
 def _user_summary(users: pd.DataFrame) -> dict[str, Any]:
     age = users["age"]
+    booking_lag = (
+        users["date_first_booking"] - users["date_account_created"]
+    ).dt.days
     return {
         "rows": int(len(users)),
         "columns": int(len(users.columns)),
@@ -58,6 +63,12 @@ def _user_summary(users: pd.DataFrame) -> dict[str, Any]:
                 }
                 for label, group in users.groupby(TARGET_COLUMN, observed=True)
             }
+        },
+        "outcome_timing": {
+            "booking_before_signup": int(booking_lag.lt(0).sum()),
+            "booking_after_365_days": int(booking_lag.gt(365).sum()),
+            "booking_lag_median_days": float(booking_lag.median()),
+            "booking_lag_p90_days": float(booking_lag.quantile(0.9)),
         },
     }
 
@@ -138,6 +149,41 @@ def _save_tables(
     )
     target.to_csv(output_dir / "target_distribution.csv", index=False)
 
+    booking_lag = (
+        users["date_first_booking"] - users["date_account_created"]
+    ).dt.days
+    language_source = users.loc[
+        users["date_account_created"].lt("2014-06-01")
+        & ~users[TARGET_COLUMN].isin(NON_COUNTRY_LABELS)
+        & booking_lag.between(0, 365),
+        ["language", TARGET_COLUMN],
+    ].copy()
+    language_counts = (
+        language_source.groupby(["language", TARGET_COLUMN], observed=True)
+        .size()
+        .rename("users")
+        .reset_index()
+    )
+    language_totals = language_source.groupby("language", observed=True).size()
+    global_rates = language_source[TARGET_COLUMN].value_counts(normalize=True)
+    language_counts["language_named_users"] = language_counts["language"].map(
+        language_totals
+    )
+    language_counts["rate_within_language"] = (
+        language_counts["users"] / language_counts["language_named_users"]
+    )
+    language_counts["global_named_rate"] = language_counts[TARGET_COLUMN].map(
+        global_rates
+    )
+    language_counts["lift_vs_global"] = (
+        language_counts["rate_within_language"]
+        / language_counts["global_named_rate"]
+    )
+    language_counts.rename(columns={TARGET_COLUMN: "country"}).sort_values(
+        ["language_named_users", "language", "users"],
+        ascending=[False, True, False],
+    ).to_csv(output_dir / "language_destination_rates.csv", index=False)
+
     missingness = (
         pd.DataFrame(
             {
@@ -152,8 +198,13 @@ def _save_tables(
     )
     missingness.to_csv(output_dir / "missingness.csv", index=False)
 
+    monthly_source = users.assign(
+        month=users["date_account_created"].dt.to_period("M").astype(str)
+    )
+    if has_sessions is not None:
+        monthly_source = monthly_source.assign(has_sessions=has_sessions)
     monthly = (
-        users.assign(month=users["date_account_created"].dt.to_period("M").astype(str))
+        monthly_source
         .groupby("month", observed=True)
         .agg(
             users=("id", "size"),
@@ -161,6 +212,9 @@ def _save_tables(
         )
         .reset_index()
     )
+    if has_sessions is not None:
+        coverage = monthly_source.groupby("month", observed=True)["has_sessions"].mean()
+        monthly["session_coverage"] = monthly["month"].map(coverage)
     monthly.to_csv(output_dir / "monthly_users.csv", index=False)
 
     if has_sessions is not None:

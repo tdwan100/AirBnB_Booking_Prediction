@@ -6,6 +6,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
+pytest.importorskip("lightgbm")
+pytest.importorskip("torch")
+
 from airbnb_country.country_experiments import (
     ExperimentConfig,
     _encode_sequences,

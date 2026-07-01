@@ -14,8 +14,12 @@ def test_training_runs_selection_holdout_and_final_refit() -> None:
             max_iterations=5,
             early_stopping_rounds=2,
             trial_limit=1,
+            rolling_folds=1,
+            bootstrap_samples=20,
+            sensitivity_seeds=(42,),
             include_linear=False,
             include_ablations=False,
+            task_type="CPU",
         ),
     )
 
@@ -27,6 +31,9 @@ def test_training_runs_selection_holdout_and_final_refit() -> None:
     assert 0 <= result.selected_holdout_metrics["ndcg_at_5"] <= 1
     assert 0 <= result.booking_holdout_metrics["roc_auc"] <= 1
     assert len(result.final_features.frame) == 8
-    assert set(result.target_labels) == {"FR", "US"}
-    assert "NDF" not in result.target_labels
-    assert "other" not in result.target_labels
+    assert set(result.target_labels) == {"FR", "NDF", "US"}
+    assert set(result.country_target_labels) == {"FR", "US"}
+    assert result.selected_feature_scope == "account_at_signup"
+    assert result.session_timestamp_available is False
+    assert result.config.task_type == "CPU"
+    assert result.subgroup_metrics["session_availability"]

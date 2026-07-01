@@ -1,12 +1,17 @@
 from pathlib import Path
 
-from airbnb_country.data import load_users
+import pytest
+
+from airbnb_country.data import DataValidationError, load_users
 from airbnb_country.features import build_account_features
 from airbnb_country.sessions import (
     SessionVocabulary,
     aggregate_sessions,
     combine_account_and_sessions,
     learn_session_vocabulary,
+    require_timestamped_sessions,
+    session_event_counts,
+    session_timestamp_column,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -52,3 +57,14 @@ def test_combined_features_align_by_user_id() -> None:
     assert combined.frame.loc[0, "session_event_count"] == 2
     assert combined.frame.loc[6, "session_present"] == 0
     assert combined.categorical_columns == account.categorical_columns
+
+
+def test_signup_contract_rejects_untimestamped_sessions() -> None:
+    users = load_users(FIXTURES / "users.csv")
+    counts = session_event_counts(FIXTURES / "sessions.csv", users["id"])
+
+    assert session_timestamp_column(FIXTURES / "sessions.csv") is None
+    assert len(counts) == len(users)
+    assert counts.loc[users.index[0]] == 2
+    with pytest.raises(DataValidationError, match="event timestamp"):
+        require_timestamped_sessions(FIXTURES / "sessions.csv")
