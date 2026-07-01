@@ -113,3 +113,10 @@ def test_predictor_supports_hierarchical_country_artifacts(tmp_path: Path) -> No
     assert record["predicted_country"] == "FR"
     assert sum(probabilities.values()) == pytest.approx(1.0)
     assert probabilities["FR"] > probabilities["US"] > probabilities["IT"]
+
+
+def test_predictor_uses_preferred_sample_when_available(artifact_dir: Path) -> None:
+    predictor = ArtifactPredictor.from_directory(artifact_dir)
+    predictor.artifact.metadata["sample_user_id"] = "test_2"
+
+    assert predictor.sample_user_id() == "test_2"

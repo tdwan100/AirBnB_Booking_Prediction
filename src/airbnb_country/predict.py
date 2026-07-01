@@ -38,6 +38,9 @@ class ArtifactPredictor:
     def sample_user_id(self) -> str:
         if self.artifact.feature_store.empty:
             raise DataValidationError("Feature lookup contains no users")
+        preferred = self.artifact.metadata.get("sample_user_id")
+        if preferred in self._known_users:
+            return str(preferred)
         return str(self.artifact.feature_store.index[0])
 
     def _probabilities(

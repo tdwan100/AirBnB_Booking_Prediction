@@ -1161,6 +1161,25 @@ def promote_selected_hierarchy(
         cat_features=list(creative.categorical_columns),
         verbose=False,
     )
+    gate_bias = float(holdout["evaluation_protocol"]["selected_gate_logit_bias"])
+    serving_probabilities, serving_classes = _hierarchical_probabilities(
+        creative.frame,
+        gate,
+        expert,
+        gate_bias,
+    )
+    serving_predictions = serving_classes[np.argmax(serving_probabilities, axis=1)]
+    serving_labels, serving_counts = np.unique(serving_predictions, return_counts=True)
+    serving_top_1_counts = {
+        str(label): int(count)
+        for label, count in zip(serving_labels, serving_counts, strict=True)
+    }
+    non_us_positions = np.flatnonzero(serving_predictions != "US")
+    sample_user_id = (
+        str(users.iloc[int(non_us_positions[0])]["id"])
+        if len(non_us_positions)
+        else str(users.iloc[0]["id"])
+    )
 
     destination = Path(artifact_dir)
     gate_file = "hierarchical_gate.cbm"
@@ -1180,9 +1199,7 @@ def promote_selected_hierarchy(
             "model_name": expected_name,
             "model_file": gate_file,
             "non_us_model_file": expert_file,
-            "country_gate_logit_bias": float(
-                holdout["evaluation_protocol"]["selected_gate_logit_bias"]
-            ),
+            "country_gate_logit_bias": gate_bias,
             "selected_best_iteration": gate_iterations,
             "non_us_expert_best_iteration": expert_iterations,
             "feature_scope": "account+sessions+ordered_session_sequence",
@@ -1196,6 +1213,8 @@ def promote_selected_hierarchy(
                 "fit_scope": "all users after final holdout evaluation",
                 "serving_mode": "precomputed target-free feature lookup",
             },
+            "sample_user_id": sample_user_id,
+            "serving_top_1_prediction_counts": serving_top_1_counts,
         }
     )
     metadata["model_version"] = _version_id(
