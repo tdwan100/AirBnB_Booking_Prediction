@@ -68,10 +68,14 @@ def test_frontend_and_static_assets_are_served(artifact_dir: Path) -> None:
         script = client.get("/static/app.js")
 
     assert page.status_code == 200
-    assert "Where will a new user book first?" in page.text
+    assert "A clearer first guess at where guests will go." in page.text
     assert 'id="prediction-form"' in page.text
+    assert 'id="booking-gauge"' in page.text
+    assert 'id="ranking-list"' in page.text
     assert styles.status_code == 200
-    assert "--coral: #ff385c" in styles.text
+    assert "--accent: #ff385c" in styles.text
+    assert "@media (max-width: 520px)" in styles.text
     assert script.status_code == 200
     assert 'fetch("/api/predict"' in script.text
     assert "payload.country_ranking" in script.text
+    assert "COUNTRY_NAMES" in script.text

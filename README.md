@@ -177,8 +177,10 @@ python -m pip install -r requirements.txt
 python -m airbnb_country.api
 ```
 
-Open <http://127.0.0.1:8000>; API documentation is at
-<http://127.0.0.1:8000/docs>.
+Open <http://127.0.0.1:8000> for the responsive prediction dashboard. It
+includes a demo-user workflow, booking-propensity gauge, calibrated top-five
+country ranking, model status, and methodology context. API documentation is
+at <http://127.0.0.1:8000/docs>.
 
 ```powershell
 $body = @{ user_id = "g3z67e37mb" } | ConvertTo-Json
